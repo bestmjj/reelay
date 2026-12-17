@@ -144,6 +144,131 @@ class OnlyE18FromCopiedSeason(WebCase):
         self.assertEqual(queued.state, TaskState.QUEUED)
         return queued
 
+    def select_target(self, mode="exact", folder="season-dir"):
+        return self.client.post(self.url + "/destination", json={
+            "folder_id": folder, "drive_id": "drive-resource", "mode": mode,
+        })
+
+    def test_destination_picker_can_save_without_work_identity_or_transfer(self):
+        # The user should not have to correct AI type/title before browsing.
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.parsed = None
+        ctx.state = TaskState.FAILED
+        ctx.meta.pop("storage", None)
+        ctx.result = None
+        self.app.state.store.save_task(ctx)
+        response = self.select_target()
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.app.state.store.get_task(ctx.task_id)
+        self.assertEqual(saved.ns("library")["manual_destination"]["path"],
+                         "/李熊猫 (2026)/Season 01")
+        self.assertEqual(saved.state, TaskState.FAILED)
+        self.assertEqual(self.drive.writes, [])
+        self.assertEqual(self.drive.deleted, [])
+
+    def test_pending_approval_target_is_persisted_and_used_without_reselecting(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.state, ctx.decision = TaskState.PENDING_APPROVAL, Decision.ASK
+        ctx.meta.pop("storage", None)
+        ctx.result = None
+        self.app.state.store.save_task(ctx)
+        response = self.select_target()
+        self.assertEqual(response.status_code, 200, response.text)
+        # The UI may have been closed and reopened: approve() must find the
+        # saved selection, never silently fall back to auto categorization.
+        approve = self.client.post(self.url + "/approve", json={})
+        self.assertEqual(approve.status_code, 200, approve.text)
+        selected = self.app.state.store.get_task(ctx.task_id)
+        self.assertEqual(selected.state, TaskState.QUEUED)
+        self.assertEqual(selected.ns("library")["direct_existing"]["id"], "season-dir")
+        self.assertEqual(self.drive.writes, [])
+
+    def test_destination_save_visible_for_all_nonrunning_states(self):
+        for state in (TaskState.NEED_MANUAL, TaskState.DONE, TaskState.SKIPPED):
+            with self.subTest(state=state):
+                ctx = self.app.state.store.get_task(self.ctx.task_id)
+                ctx.state = state
+                self.app.state.store.save_task(ctx)
+                response = self.select_target()
+                self.assertEqual(response.status_code, 200, response.text)
+                stored = self.app.state.store.get_task(ctx.task_id)
+                self.assertEqual(stored.state, state)
+                self.assertEqual(stored.ns("library")["manual_destination"]["mode"], "exact")
+                self.assertEqual(self.drive.writes, [])
+                self.assertEqual(self.drive.deleted, [])
+
+    def test_saving_or_queued_may_browse_but_cannot_change_inflight_target(self):
+        for state in (TaskState.QUEUED, TaskState.SAVING, TaskState.STORED,
+                      TaskState.ORGANIZING):
+            with self.subTest(state=state):
+                ctx = self.app.state.store.get_task(self.ctx.task_id)
+                ctx.state = state
+                self.app.state.store.save_task(ctx)
+                self.assertIn("select_destination", self.client.get(self.url).json()["actions"])
+                self.assertEqual(self.select_target().status_code, 409)
+        self.assertEqual(self.drive.writes, [])
+
+    def test_unknown_transfer_may_record_intent_without_redirecting_copy(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.ns("storage")["phase"] = "receiving"
+        ctx.ns("storage").pop("landed", None)
+        ctx.result = {"storage_verified": False}
+        ctx.save_dir_cid = "old-current-target"
+        self.app.state.store.save_task(ctx)
+        self.assertEqual(self.select_target().status_code, 200)
+        saved = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(saved.save_dir_cid, "old-current-target")
+        self.assertEqual(saved.ns("library")["direct_existing"]["id"], "season-dir")
+        self.assertNotIn("apply_destination", self.client.get(self.url).json()["actions"])
+        self.assertEqual(self.client.post(self.url + "/apply-destination").status_code, 409)
+
+    def test_e18_universal_apply_uses_only_single_verified_episode(self):
+        self.assertEqual(self.select_target().status_code, 200)
+        applied = self.client.post(self.url + "/apply-destination")
+        self.assertEqual(applied.status_code, 200, applied.text)
+        queued = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(queued.state, TaskState.QUEUED)
+        self.assertEqual(queued.ns("organize")["single_episode"]["source_id"],
+                         "landed-18")
+        self.assertEqual(self.drive.writes, [])
+
+    def test_done_task_relocation_requires_complete_ids_and_never_recopies(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.state = TaskState.DONE
+        ctx.parsed.episodes = list(range(1, 19))
+        ctx.ns("organize")["applied"] = True
+        ctx.ns("organize")["plan"] = [
+            {"src_id": file["id"], "size": file["size"], "target_dir": "Old",
+             "target_name": file["name"]}
+            for file in ctx.ns("storage")["landed"]
+        ]
+        self.app.state.store.save_task(ctx)
+        self.assertEqual(self.select_target().status_code, 200)
+        response = self.client.post(self.url + "/apply-destination")
+        self.assertEqual(response.status_code, 200, response.text)
+        queued = self.app.state.store.get_task(ctx.task_id)
+        self.assertEqual(queued.state, TaskState.QUEUED)
+        self.assertEqual(queued.ns("task")["action"], "organize_only")
+        self.assertEqual(queued.ns("organize")["resolve"], "suffix")
+        self.assertNotIn("plan", queued.ns("organize"))
+        self.assertEqual(self.drive.writes, [])
+        self.assertEqual(self.drive.deleted, [])
+        self.assertEqual(len(self.drive.iterdir("stage-dir")), 18)
+
+    def test_done_task_without_verified_full_plan_cannot_move(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.state = TaskState.DONE
+        ctx.ns("organize")["applied"] = True
+        ctx.ns("organize")["plan"] = [
+            {"src_id": "landed-18", "size": 1018,
+             "target_dir": "", "target_name": "S01E18.mp4"},
+        ]
+        self.app.state.store.save_task(ctx)
+        self.assertEqual(self.select_target().status_code, 200)
+        self.assertEqual(self.client.post(self.url + "/apply-destination").status_code, 409)
+        self.assertEqual(self.app.state.store.get_task(ctx.task_id).state, TaskState.DONE)
+        self.assertEqual(self.drive.deleted, [])
+
     def test_only_e18_is_allowed_and_is_queued_without_copy(self):
         detail = self.client.get(self.url).json()
         self.assertIn("organize_single_episode", detail["actions"])
