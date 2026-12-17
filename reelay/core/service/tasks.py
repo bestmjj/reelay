@@ -198,6 +198,15 @@ class TaskOpsMixin(ServiceBase):
         if bool(existing_folder_id) != bool(existing_drive_id):
             raise ValueError("已有目录的文件夹 ID 和资源库 ID 必须同时提供")
         if existing_folder_id:
+            # The directory picker works before identification, but an
+            # actual COPY must never treat that freedom as permission to
+            # transfer an unrecognized work or an unbounded season pack.
+            if (not ctx.parsed or not ctx.parsed.title
+                    or ctx.parsed.media_type not in ("anime", "tv", "movie")):
+                raise ConflictError("目标目录已保存，但转存前仍需确认片名与影视类型")
+            if (ctx.parsed.media_type in ("tv", "anime") and not ctx.episode_pairs()
+                    and not (forced_range or full_copy)):
+                raise ConflictError("目标目录已保存，但剧集尚缺明确季集信息，禁止盲目整季复制")
             existing = await asyncio.to_thread(self._verify_existing_episode_folder,
                                                ctx, existing_folder_id, existing_drive_id,
                                                destination_mode)
