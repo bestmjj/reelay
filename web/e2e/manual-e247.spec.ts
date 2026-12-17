@@ -136,7 +136,7 @@ test('corrected manual E247 can select exact 1.62GB source, not unnumbered 4GB',
     await dialog.getByRole('button', { name, exact: true }).last().click();
   }
   await dialog.getByRole('button', { name: '选择当前目录' }).click();
-  await expect(page.getByText(/已选择：\/影视\/动漫\/Dad\/吞噬星空\/Season 01/)).toBeVisible();
+  await expect(page.getByText(/准备保存到：\/影视\/动漫\/Dad\/吞噬星空\/Season 01/)).toBeVisible();
   await page.getByRole('button', { name: '确认转存' }).click();
   expect(approvedTarget).toEqual({
     existing_folder_id: 'existing-season',
