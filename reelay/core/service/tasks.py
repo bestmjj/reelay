@@ -680,8 +680,12 @@ class TaskOpsMixin(ServiceBase):
             # A copied season pack which was incorrectly recognized as E18
             # must NEVER be reinterpreted as E18 for every file.
             if self._landed_single_episode(ctx, allow_completed=True):
-                raise ConflictError("此任务仅识别到单集但已复制整季，请使用「仅整理 E18」"
-                                    "确认实际目标集，其余文件不得冒充 E18")
+                # This is a verified E18 contained in an older full-season
+                # copy. Reuse the strict, narrow E18-only organizer rather
+                # than ever moving the entire pack as one episode.
+                self.requeue_organize_single_episode(
+                    task_id, folder_id=updated["id"], drive_id=updated["drive_id"])
+                return self.get_task(task_id)
         else:
             planned = ctx.ns("organize").get("plan") or []
             landed_ids = {str(f.get("id")) for f in storage_ns["landed"] if f.get("id")}
