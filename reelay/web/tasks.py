@@ -37,6 +37,12 @@ class ReplaceShareUrlPayload(BaseModel):
     url: str = Field(min_length=15, max_length=1024)
 
 
+class TaskDestinationPayload(BaseModel):
+    folder_id: str = Field(min_length=1, max_length=128)
+    drive_id: str = Field(min_length=1, max_length=128)
+    mode: Literal["exact", "organized"] = "exact"
+
+
 class EpisodeSelectionPayload(BaseModel):
     # [] restores ordinary automated dedup. Explicitly selected episodes
     # still pass the same verified-cloud and quarantine checks.
@@ -96,6 +102,16 @@ def router(service) -> APIRouter:
     @api.post("/api/tasks/{task_id}/resolve-wrong-copy")
     async def resolve_wrong_copy(task_id: str, payload: ResolveWrongCopyPayload):
         return service.resolve_quarantine(task_id, payload.confirmation)
+
+    @api.post("/api/tasks/{task_id}/destination")
+    async def select_destination(task_id: str, payload: TaskDestinationPayload):
+        return await asyncio.to_thread(
+            service.select_task_destination, task_id,
+            folder_id=payload.folder_id, drive_id=payload.drive_id, mode=payload.mode)
+
+    @api.post("/api/tasks/{task_id}/apply-destination")
+    async def apply_destination(task_id: str):
+        return await asyncio.to_thread(service.apply_task_destination, task_id)
 
     @api.post("/api/tasks/{task_id}/replace-share-url")
     async def replace_share_url(task_id: str, payload: ReplaceShareUrlPayload):

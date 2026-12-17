@@ -350,6 +350,18 @@ class LibraryRouter(_MediaLibrary):
 
     async def run(self, ctx: PipelineContext) -> bool:
         ns = ctx.ns("library")
+        manual = ns.get("manual_destination") or {}
+        if manual:
+            # The user's folder is independent of parser quality. Bind it to
+            # the CURRENT work only after recognition and immediately before
+            # a new transfer; pipeline._resolve_directory rechecks ID/path.
+            ns["direct_existing"] = {
+                **manual, "title": ctx.parsed.title if ctx.parsed else None,
+                "media_type": ctx.parsed.media_type if ctx.parsed else None,
+                "season": ctx.parsed.season if ctx.parsed else None,
+                "pairs": [list(pair) for pair in ctx.episode_pairs()],
+                "share_code": ctx.parsed.share_code if ctx.parsed else None,
+            }
         if ns.get("direct_existing"):
             repairing = ns["direct_existing"].get("mode") == "repair"
             if not repairing:

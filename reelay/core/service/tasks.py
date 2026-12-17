@@ -47,10 +47,12 @@ class TaskOpsMixin(ServiceBase):
                 raise ConflictError("原有剧集目录模式仅支持人工确认的单集任务")
             if not ctx.ns("share_selection").get("file_id"):
                 raise ConflictError("请先锁定单个源视频，再选择已有剧集目录")
-        if not ctx.parsed or not ctx.parsed.title or ctx.parsed.media_type not in ("anime", "tv", "movie"):
-            raise ConflictError("请先修正并保存真实片名和影视类型，再指定目标目录")
-        if ctx.parsed.media_type in ("anime", "tv") and not ctx.episode_pairs():
-            raise ConflictError("请先修正并保存季号及明确集数，防止整季误转存")
+        # Location selection must not depend on an AI classification. The
+        # transfer/organizer validates title and episodes before any write.
+        # Legacy "existing" E247 mode still needs a known work/one file.
+        if mode == "existing":
+            if not ctx.parsed or not ctx.parsed.title or ctx.parsed.media_type not in ("anime", "tv", "movie"):
+                raise ConflictError("已有剧集目录模式须先确认正确的影视作品身份")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", folder_id) or folder_id in ("0", "root"):
             raise ValueError("请选择阿里云盘已有的非根目录文件夹")
         provider = (ctx.ns("storage").get("provider") or ctx.source_rule.get("storage")
@@ -75,7 +77,7 @@ class TaskOpsMixin(ServiceBase):
                 or not path or not path.startswith("/")
                 or any(part.casefold().startswith(".reelay-") for part in path.split("/"))):
             raise ConflictError("所选位置不是可用的阿里云盘资源库目录")
-        title = ctx.parsed.title.strip()
+        title = (ctx.parsed.title or "").strip() if ctx.parsed else ""
         if mode == "existing":
             if not any(not item.get("is_dir") and is_video(item.get("name", ""))
                        for item in children):
@@ -84,9 +86,12 @@ class TaskOpsMixin(ServiceBase):
                 raise ConflictError(f"所选目录路径没有包含「{title}」，请选该作品原有的剧集文件夹")
         return {
             "id": folder_id, "drive_id": actual_drive, "path": path,
-            "title": title, "media_type": ctx.parsed.media_type,
-            "season": ctx.parsed.season, "pairs": [list(p) for p in ctx.episode_pairs()],
-            "share_code": ctx.parsed.share_code, "provider": "aliyun", "mode": mode,
+            "title": title or None,
+            "media_type": ctx.parsed.media_type if ctx.parsed else None,
+            "season": ctx.parsed.season if ctx.parsed else None,
+            "pairs": [list(pair) for pair in ctx.episode_pairs()] if ctx.parsed else [],
+            "share_code": ctx.parsed.share_code if ctx.parsed else None,
+            "provider": "aliyun", "mode": mode,
         }
 
     async def approve(self, task_id: str, *, save_dir_alias: str | None = None,
@@ -97,6 +102,13 @@ class TaskOpsMixin(ServiceBase):
         ctx = self._require_context(task_id)
         if ctx.state != TaskState.PENDING_APPROVAL:
             raise ConflictError("任务不是待审批状态")
+        # A saved per-task location must remain authoritative even if this
+        # approval happens after reopening the panel or correcting metadata.
+        manual = ctx.ns("library").get("manual_destination") or {}
+        if manual and not existing_folder_id and not save_dir_alias:
+            existing_folder_id = manual["id"]
+            existing_drive_id = manual["drive_id"]
+            destination_mode = manual["mode"]
         changed = ctx.ns("task").get("source_url_override") or {}
         if changed:
             selected = ctx.ns("share_selection")
@@ -204,6 +216,9 @@ class TaskOpsMixin(ServiceBase):
                 ctx.log("批量补集提交前只读扫描：" +
                         f"已有 {len(report['present'])} 集，实际缺 {len(report['missing'])} 集")
             ctx.ns("library")["direct_existing"] = existing
+            ctx.ns("library")["manual_destination"] = {
+                key: existing[key] for key in ("id", "drive_id", "path", "mode", "provider")
+            }
             ctx.ns("library").pop("pinned", None)
             mode_text = ("按作品和季整理" if destination_mode == "organized"
                          else "直接存入，不套用自动分类")
@@ -574,6 +589,129 @@ class TaskOpsMixin(ServiceBase):
             self._update(ctx, expected=ctx.state)
         return self.get_task(task_id)
 
+    def select_task_destination(
+        self, task_id: str, *, folder_id: str, drive_id: str, mode: str = "exact",
+    ) -> dict[str, Any]:
+        """Choose a real cloud folder for ANY non-running Aliyun task.
+
+        Choosing is distinct from copying or moving. The choice is durable
+        across reparse, correction, retries and pane reopening. No cloud write.
+        In-flight jobs cannot be rerouted because a copy could already be
+        running; the picker remains visible but application is locked.
+        """
+        ctx = self._require_context(task_id)
+        provider = (ctx.ns("storage").get("provider") or ctx.source_rule.get("storage")
+                    or self.pipeline.cfg["defaults"].get("storage", "p115"))
+        if provider != "aliyun":
+            raise ConflictError("当前仅支持阿里云盘任务的自选目标文件夹")
+        if ctx.state in _BUSY and ctx.state != TaskState.DONE:
+            raise ConflictError("任务正在排队、转存或整理，必须先确认当前操作结束，禁止途中改变文件目标")
+        if mode not in ("exact", "organized"):
+            raise ValueError("保存方式只能是直接存入或按片名/季整理")
+        destination = self._verify_existing_episode_folder(ctx, folder_id, drive_id, mode)
+        previous = ctx.state
+        library = ctx.ns("library")
+        library["manual_destination"] = {
+            key: destination[key] for key in ("id", "drive_id", "path", "mode", "provider")
+        }
+        storage = ctx.ns("storage")
+        if ctx.state == TaskState.NEED_MANUAL and (
+                storage.get("manifest") and storage.get("phase") != "stored"):
+            # Unknown remote copy outcome: a choice is recorded but it must
+            # not alter the original target or the immutable copy checkpoint.
+            ctx.log(f"已选择未来整理目标：{destination['path']}，当前复制结果尚待核验；"
+                    "不会移动、更名或重复转存任何文件")
+        elif ctx.state == TaskState.DONE:
+            ctx.log(f"已选择已入库文件的新目标：{destination['path']}；"
+                    "已完成的文件不会自动移动，须另行点击确认移动")
+        elif storage.get("landed") and storage.get("phase") == "stored":
+            # This task is already copied. Reorganization uses the immutable
+            # landed IDs; do not issue another share-copy request.
+            library["direct_existing"] = destination
+            library.pop("relative_category", None)
+            library.pop("category_path", None)
+            ctx.save_dir_cid = folder_id
+            ctx.log(f"已选择转存后整理目标：{destination['path']}；"
+                    "须确认重新整理，仅按已转存文件 ID 移动，不重新复制")
+        else:
+            # A manual target should survive corrected metadata and reruns.
+            # It is rebound to current title/share when before_save executes.
+            library["direct_existing"] = destination
+            library.pop("relative_category", None)
+            library.pop("category_path", None)
+            ctx.log(f"已手动设置本任务保存位置：{destination['path']}（{mode}）；"
+                    "在实际复制前将重新验证文件夹 ID、资源库和路径")
+        self._update(ctx, expected=previous)
+        return self.get_task(task_id)
+
+    def apply_task_destination(self, task_id: str) -> dict[str, Any]:
+        """Explicit organize-only move of verified files into the chosen folder.
+
+        Never uses share-copy. DONE jobs are reopened only when an immutable
+        one-to-one file list is available, and collisions always keep both
+        files (safe numbered suffixes instead of replacement/deletion).
+        """
+        ctx = self._require_context(task_id)
+        chosen = ctx.ns("library").get("manual_destination") or {}
+        if not chosen:
+            raise ConflictError("请先选择并保存阿里云盘目标文件夹")
+        previous = ctx.state
+        storage_ns = ctx.ns("storage")
+        if (previous not in (TaskState.DONE, TaskState.NEED_MANUAL)
+                or storage_ns.get("phase") != "stored"
+                or not (ctx.result or {}).get("storage_verified")
+                or not isinstance(storage_ns.get("manifest"), dict)
+                or not storage_ns.get("landed")):
+            raise ConflictError("仅当已完成转存且文件 ID 可核验时才能移动；"
+                                "复制结果不明时请先核验，未转存时请先转存")
+        provider = self.pipeline.reg.get_provider("storage", "aliyun")
+        try:
+            with self.pipeline.scope(ctx):
+                provider._assert_manifest_drive(storage_ns["manifest"])
+            updated = self._verify_existing_episode_folder(
+                ctx, chosen["id"], chosen["drive_id"], chosen["mode"])
+            if updated["path"] != chosen["path"]:
+                raise ConflictError("之前选定的文件夹路径已改变，请重新选择")
+        except ConflictError:
+            raise
+        except Exception as exc:
+            raise ConflictError(f"当前阿里云盘资源库或保存位置无法验证：{exc}") from exc
+        if previous == TaskState.NEED_MANUAL:
+            # A copied season pack which was incorrectly recognized as E18
+            # must NEVER be reinterpreted as E18 for every file.
+            if self._landed_single_episode(ctx, allow_completed=True):
+                raise ConflictError("此任务仅识别到单集但已复制整季，请使用「仅整理 E18」"
+                                    "确认实际目标集，其余文件不得冒充 E18")
+        else:
+            planned = ctx.ns("organize").get("plan") or []
+            landed_ids = {str(f.get("id")) for f in storage_ns["landed"] if f.get("id")}
+            plan_ids = [str(f.get("src_id")) for f in planned]
+            if (not ctx.ns("organize").get("applied")
+                    or not planned or len(plan_ids) != len(landed_ids)
+                    or len(set(plan_ids)) != len(plan_ids)
+                    or set(plan_ids) != landed_ids
+                    or any(type(f.get("size")) is not int or f["size"] <= 0
+                           for f in storage_ns["landed"])):
+                raise ConflictError("已完成任务缺少可靠的完整文件 ID 清单，不能直接移动，"
+                                    "请核对文件或创建新的整理任务")
+        ctx.ns("library")["direct_existing"] = updated
+        ctx.ns("library").pop("relative_category", None)
+        ctx.ns("library").pop("category_path", None)
+        ctx.save_dir_cid = updated["id"]
+        organize = ctx.ns("organize")
+        for key in ("plan", "base_cid", "pending_conflict", "error", "single_episode"):
+            organize.pop(key, None)
+        organize["resolve"] = "suffix"  # never delete/replace existing target
+        ctx.state = TaskState.QUEUED
+        ctx.ns("task")["action"] = "organize_only"
+        ctx.ns("task")["generation"] = ctx.ns("task").get("generation", 0) + 1
+        self.pipeline.stamp_config(ctx)
+        ctx.ns("task")["retry_from"] = TaskState.QUEUED.value
+        ctx.log(f"人工确认仅移动已核验文件到 {updated['path']}；"
+                "不重新转存分享、不删除或覆盖任何已有文件")
+        self._update(ctx, expected=previous, reset_retries=True)
+        return self.get_task(task_id)
+
     def replace_share_url(self, task_id: str, url: str) -> dict[str, Any]:
         """Replace only an unsent Aliyun source URL; never touch cloud data.
 
@@ -693,6 +831,14 @@ class TaskOpsMixin(ServiceBase):
                     and storage.get("phase") not in ("receiving", "stored", "organizing")
                     and not (ctx.result or {}).get("storage_verified")):
                 out.append("replace_share_url")
+        if ((storage.get("provider") or ctx.source_rule.get("storage")) == "aliyun"):
+            out.append("select_destination")  # visible even for failed/active/done tasks
+            if (state in (TaskState.NEED_MANUAL, TaskState.DONE)
+                    and storage.get("phase") == "stored"
+                    and (ctx.result or {}).get("storage_verified")
+                    and storage.get("landed")
+                    and ctx.ns("library").get("manual_destination")):
+                out.append("apply_destination")
         if state == TaskState.PENDING_APPROVAL:
             out += ["approve", "reject"]
             if subscriptions.subscribable(ctx) and not subscriptions.subscribed(self.store.subscriptions(), ctx):
@@ -994,6 +1140,7 @@ class TaskOpsMixin(ServiceBase):
         ctx.meta.pop("share_selection", None)  # previous override/file ID cannot survive a new identity
         ctx.meta.get("library", {}).pop("preferred", None)
         ctx.meta.get("library", {}).pop("direct_existing", None)
+        # Keep the user's manually chosen location across re-recognition.
         ctx.meta.get("library", {}).pop("pinned", None)
         ctx.meta.pop("storage", None)  # 无远端写检查点，显式重新解析可重新选择 Provider。
         ctx.meta["parse_request"] = {"bypass_cache": True}  # 人工要求重新解析，不复用缓存结果

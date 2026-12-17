@@ -668,16 +668,16 @@ class Pipeline:
             return
         ns = ctx.ns("storage")
         if ctx.ns("task").get("action") == "organize_only":
-            if ctx.ns("organize").get("single_episode"):
-                # Organize-only still moves cloud file IDs; verify the
-                # original Aliyun resource drive before making any change.
+            if (ns.get("provider") or ctx.source_rule.get("storage")) == "aliyun":
+                # Moving is also a remote write. Never use an old drive ID
+                # against the currently logged-in account, for any media type.
                 storage = self.reg.get_provider("storage", "aliyun")
                 try:
                     with self.scope(ctx):
                         await asyncio.to_thread(
                             storage._assert_manifest_drive, ns.get("manifest") or {})
                 except Exception as exc:
-                    await self._fail(ctx, f"原阿里云盘资源库无法核验，停止仅整理本集：{exc}",
+                    await self._fail(ctx, f"阿里云盘资源库发生变化，停止文件整理：{exc}",
                                      retry_from=TaskState.QUEUED, auto_retry=False)
                     return
             self._resolve_directory(ctx)
