@@ -78,6 +78,8 @@ interface TaskMeta {
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
+  library?: { manual_destination?: { id: string; drive_id: string; path: string;
+    mode: 'exact' | 'organized'; provider: string } };
   share_selection?: { folder_id?: string; url_folder_id?: string; path?: string; file_id?: string; only_episodes?: number[];
     file_name?: string; file_path?: string; file_size?: number };
   task?: { source_url_override?: { url: string; folder_id: string | null; previous_share_code: string | null };
@@ -598,6 +600,37 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       setBusy(false);
     }
   };
+  const saveTaskDestination = async () => {
+    if (!detail || !existingFolder?.driveId) return;
+    setBusy(true);
+    try {
+      const updated = await taskApi.selectDestination(
+        detail.task_id, existingFolder.id, existingFolder.driveId, destinationMode);
+      loaded.mutate(() => updated);
+      toast.success('已保存并核验本任务的目标文件夹；未复制、移动或覆盖文件');
+      onChanged?.();
+    } catch (err) {
+      toast.error(errorMessage(err, '保存自选位置失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const applyTaskDestination = async () => {
+    if (!detail || !window.confirm(
+      '确认把已转存的文件按所选目录重新整理？'
+      + '\\n不会重新转存分享，不会删除或覆盖已有文件。'
+      + '\\n如果已复制整季却只识别出 E18，系统只允许整理已核实的 E18。',
+    )) return;
+    setBusy(true);
+    try {
+      await taskApi.applyDestination(detail.task_id);
+      finish('已提交按所选位置整理，后端将通过原文件 ID 核验，不重新复制分享');
+    } catch (err) {
+      toast.error(errorMessage(err, '无法移动已转存文件'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
   const currentSeason = `Season ${String(parsed?.season ?? 1).padStart(2, '0')}`;
   const sourceChange = meta.task?.source_url_override;
@@ -607,6 +640,10 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       : !meta.share_selection?.folder_id && !meta.share_selection?.file_id
         ? '更换地址后必须重新确认分享来源，不能直接使用旧来源记录'
         : null;
+  const manualDestination = meta.library?.manual_destination;
+  const destinationBusy = detail ? [
+    'received', 'parsed', 'queued', 'saving', 'stored', 'organizing',
+  ].includes(detail.state) : false;
   const forceBlockReason = !forcedCopy && !forcedRange && !forcedAll ? null
     : hasPendingMetadataEdits ? '识别结果有未保存的修改，请先点击「保存修改」'
     : forcedCopy && !meta.share_selection?.file_id
@@ -615,9 +652,12 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       ? '请在「选择分享源文件或文件夹」中读取分享并确认一个包含所需集数的版本文件夹'
     : forcedAll && (!meta.share_selection?.folder_id || !forcedAll.source_files?.length)
       ? '请在「选择分享源文件或文件夹」中确认一个完整的单季来源版本文件夹'
-    : !existingFolder ? `请在上方「指定阿里云盘保存目录」选择已有的 ${currentSeason} 最终文件夹`
-    : !existingFolder.driveId ? '所选文件夹缺少阿里云盘资源库 ID，请重新选择'
-    : destinationMode !== 'exact' ? '保存方式必须选择「直接存入所选文件夹」'
+    : !existingFolder && !manualDestination
+      ? `请在「自选保存位置」选择已有的 ${currentSeason} 最终文件夹`
+    : existingFolder && !existingFolder.driveId
+      ? '所选文件夹缺少阿里云盘资源库 ID，请重新选择'
+    : (existingFolder ? destinationMode : manualDestination?.mode) !== 'exact'
+      ? '保存方式必须选择「直接存入所选文件夹」'
     : null;
 
   const approvalBlock = forceBlockReason ?? sourceChangeBlock;
@@ -732,6 +772,77 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               </div>
             </div>
           </div>
+
+          {isAliyun ? (
+            <Section title="自选保存位置（当前任务）" icon={FolderSearch}>
+              <p className="text-xs leading-5 text-muted-foreground">
+                无论影片类型或识别状态，都可以浏览并手动选择阿里云盘的保存文件夹。
+                选择文件夹本身不会转存，也不会移动、删除或覆盖任何文件。
+              </p>
+              {manualDestination ? (
+                <div className="rounded-md border p-2 text-xs leading-5">
+                  <p className="break-all font-medium">已保存目标：{manualDestination.path}</p>
+                  <p className="text-muted-foreground">
+                    {manualDestination.mode === 'exact'
+                      ? '直接存入所选目录。' : '在所选目录下按作品及季建子目录。'}
+                    {detail.state === 'done'
+                      ? '旧文件不会自动移动，须在下方确认。'
+                      : detail.state === 'need_manual'
+                        ? '已复制文件不会重传；确认整理后才会移动。'
+                        : '将在后续转存前重新验证目录身份。'}
+                  </p>
+                </div>
+              ) : null}
+              {destinationBusy ? (
+                <p className="text-xs text-muted-foreground">
+                  当前任务正在排队或执行，仍可浏览目录；但不能在云盘复制或整理进行中改变目标，
+                  请在操作结束后保存新位置。
+                </p>
+              ) : null}
+              <Button variant="outline" size="sm" disabled={busy}
+                onClick={() => setExistingPickerOpen(true)}>
+                <FolderSearch />{existingFolder || manualDestination ? '重新选择保存位置' : '浏览阿里云盘选择保存位置'}
+              </Button>
+              {existingFolder ? (
+                <div className="space-y-2 rounded-md border p-3 text-xs">
+                  <p className="break-all font-medium">准备保存到：/{existingFolder.path.replaceAll(' / ', '/')}</p>
+                  <Select value={destinationMode}
+                    onValueChange={(v) => setDestinationMode(v as 'exact' | 'organized')}
+                    options={[
+                      { value: 'exact', label: '直接存入所选文件夹' },
+                      { value: 'organized', label: '按作品名称和季建立子目录' },
+                    ]} />
+                  <Button size="sm" disabled={busy || destinationBusy || !existingFolder.driveId}
+                    onClick={() => void saveTaskDestination()}>
+                    <Check />保存这个目标目录
+                  </Button>
+                  <p className="text-muted-foreground">
+                    {destinationBusy ? '须先结束当前任务操作才能保存。' :
+                      '保存目录只记录选择，不会立即复制或移动云盘文件。'}
+                  </p>
+                </div>
+              ) : null}
+              {can('apply_destination') && manualDestination ? (
+                <Button variant="outline" size="sm" disabled={busy}
+                  onClick={() => void applyTaskDestination()}>
+                  <FolderTree />确认整理已转存的文件到此目录（不重复转存）
+                </Button>
+              ) : null}
+              {existingPickerOpen ? (
+                <DirectoryPicker open initialProvider="aliyun" fixedProvider="aliyun" forbidRoot
+                  onOpenChange={setExistingPickerOpen}
+                  onSelect={(dir) => {
+                    if (!dir.driveId || dir.id === '0') {
+                      toast.error('请选阿里云盘资源库中已有的非根目录文件夹');
+                      return;
+                    }
+                    setExistingFolder(dir);
+                    setDestinationMode('exact');
+                    setTargetDir('');
+                  }} />
+              ) : null}
+            </Section>
+          ) : null}
 
           {detail.state === 'skipped' && detail.skip_reason ? (
             <div className="rounded-lg border bg-muted/40 p-3 text-sm leading-6">
@@ -1125,63 +1236,6 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               <p className="text-xs leading-5 text-muted-foreground">点下方「重新整理」选择保留哪一份。</p>
               <ConflictDialog conflict={conflict} open={choosing} onOpenChange={setChoosing} canReplan={can('reorganize')}
                 onChoose={(choice) => void (choice ? run('resolve_conflict', choice) : run('reorganize'))} />
-            </Section>
-          ) : null}
-
-          {can('approve') && isAliyun ? (
-            <Section title="指定阿里云盘保存目录（本次任务）" icon={FolderSearch}>
-              <p className="text-xs leading-5 text-muted-foreground">
-                自动识别的片名或分类不对时，先在下方「识别结果」修正片名、类型、季和集，
-                点击「保存修改」后再选择实际目标。此处只修改本条任务，不影响其他订阅。
-              </p>
-              {!hasVerifiedIdentity || hasPendingMetadataEdits ? (
-                <p className="text-xs text-destructive">
-                  {!hasVerifiedIdentity
-                    ? '请先保存正确的片名、类型、季和集号，再指定目录。'
-                    : '识别信息还有未保存的修改，请先点击下方「保存修改」。'}
-                </p>
-              ) : null}
-              <Button variant="outline" size="sm"
-                disabled={busy || !hasVerifiedIdentity || Boolean(hasPendingMetadataEdits)}
-                onClick={() => setExistingPickerOpen(true)}>
-                <FolderSearch />{existingFolder ? '更换目标文件夹' : '浏览阿里云盘选择保存位置'}
-              </Button>
-              {existingFolder ? (
-                <div className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3 text-xs">
-                  <p className="font-medium">已选择：/{existingFolder.path.replaceAll(' / ', '/')}</p>
-                  <p className="text-muted-foreground">选择本次转存的具体保存方式：</p>
-                  <Select value={destinationMode}
-                    onValueChange={(v) => setDestinationMode(v as 'exact' | 'organized')}
-                    options={[
-                      { value: 'exact', label: '直接存入所选文件夹（不再建立作品/Season 子目录）' },
-                      { value: 'organized', label: '以所选文件夹为根，按片名/Season 整理' },
-                    ]} />
-                  <p className="text-muted-foreground">
-                    {destinationMode === 'exact'
-                      ? '新文件会在这个文件夹中按已确认的作品及集号命名；不会再次套用自动分类。'
-                      : '在选中的文件夹下建立作品及季目录，不再叠加原来的自动分类。'}
-                  </p>
-                  {!existingFolder.driveId
-                    ? <p className="text-destructive">未读到资源库 ID，请重新选择文件夹。</p> : null}
-                  <Button variant="outline" size="sm" onClick={() => {
-                    setExistingFolder(null);
-                    setTargetDir('');
-                  }}>取消指定目录，恢复自动分类</Button>
-                </div>
-              ) : null}
-              {existingPickerOpen ? (
-                <DirectoryPicker open initialProvider="aliyun" fixedProvider="aliyun" forbidRoot
-                  onOpenChange={setExistingPickerOpen}
-                  onSelect={(dir) => {
-                    if (!dir.driveId || dir.id === '0') {
-                      toast.error('请选择阿里云盘资源库中已有的非根目录文件夹');
-                      return;
-                    }
-                    setExistingFolder(dir);
-                    setDestinationMode('exact');
-                    setTargetDir('');
-                  }} />
-              ) : null}
             </Section>
           ) : null}
 
