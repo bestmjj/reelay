@@ -33,6 +33,10 @@ class ShareFilePayload(BaseModel):
     file_id: str = Field(min_length=1, max_length=128)
 
 
+class ReplaceShareUrlPayload(BaseModel):
+    url: str = Field(min_length=15, max_length=1024)
+
+
 class EpisodeSelectionPayload(BaseModel):
     # [] restores ordinary automated dedup. Explicitly selected episodes
     # still pass the same verified-cloud and quarantine checks.
@@ -92,6 +96,10 @@ def router(service) -> APIRouter:
     @api.post("/api/tasks/{task_id}/resolve-wrong-copy")
     async def resolve_wrong_copy(task_id: str, payload: ResolveWrongCopyPayload):
         return service.resolve_quarantine(task_id, payload.confirmation)
+
+    @api.post("/api/tasks/{task_id}/replace-share-url")
+    async def replace_share_url(task_id: str, payload: ReplaceShareUrlPayload):
+        return service.replace_share_url(task_id, payload.url)
 
     @api.get("/api/tasks/{task_id}/share-folders")
     async def task_share_folders(task_id: str):

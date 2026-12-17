@@ -144,7 +144,43 @@ def parse_115_url(text: str, urls: list[str]) -> tuple[str | None, str | None, s
     return None, None, None
 
 
-_ALI_SHARE_RE = re.compile(r"https?://(?:www\.)?(?:alipan\.com|aliyundrive\.com)/s/([A-Za-z0-9_-]+)(?:\?[^\s]*)?", re.I)
+_ALI_SHARE_RE = re.compile(
+    r"https?://(?:www\.)?(?:alipan\.com|aliyundrive\.com)/s/([A-Za-z0-9_-]+)"
+    r"(?:/folder/[A-Za-z0-9_-]+)?(?:\?[^\s#]*)?", re.I,
+)
+
+
+def parse_aliyun_share_link(url: str) -> tuple[str, str, str | None, str | None]:
+    """Validate a manually supplied official Aliyun share/folder URL.
+
+    Reject lookalike hosts, ports, credentials, fragments, arbitrary paths
+    and whitespace. Never fetch the URL: the provider verifies the folder
+    against a fresh share listing before it can be used.
+    Returns (full_url, share_code, receive_code, folder_id).
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    value = url.strip()
+    if len(value) > 1024 or not value or any(c.isspace() for c in value):
+        raise ValueError("请输入完整的阿里云盘分享链接，不要包含空格或换行")
+    try:
+        u = urlsplit(value)
+        hostname = (u.hostname or "").lower()
+    except ValueError as exc:
+        raise ValueError("阿里云盘分享链接格式无效") from exc
+    allowed = {"alipan.com", "www.alipan.com", "aliyundrive.com", "www.aliyundrive.com"}
+    if (u.scheme.lower() != "https" or hostname not in allowed
+            or u.netloc.lower() != hostname or u.fragment):
+        raise ValueError("只支持 HTTPS 的 alipan.com 或 aliyundrive.com 官方分享链接")
+    m = re.fullmatch(r"/s/([A-Za-z0-9_-]{3,128})(?:/folder/([A-Za-z0-9_-]{8,128}))?/?", u.path)
+    if not m:
+        raise ValueError("链接须是 /s/分享码 或 /s/分享码/folder/文件夹ID")
+    query = parse_qs(u.query)
+    passwords = query.get("pwd") or query.get("password") or []
+    password = passwords[0] if len(passwords) == 1 else None
+    if password is not None and not re.fullmatch(r"[A-Za-z0-9]{4}", password):
+        raise ValueError("分享提取码必须是 4 位字母或数字")
+    return value, m.group(1), password, m.group(2)
 
 
 def parse_share_url(text: str, urls: list[str]) -> tuple[str | None, str | None, str | None]:

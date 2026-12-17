@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import messages, repair, source_audit, subscriptions
 from ..media import is_video
+from ..parse_rules import _ALI_SHARE_RE, parse_aliyun_share_link, share_provider
 from ..contracts import Decision, ParsedResource, PipelineContext, TaskState
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import ConflictError, NotFoundError, ServiceBase
@@ -96,6 +97,17 @@ class TaskOpsMixin(ServiceBase):
         ctx = self._require_context(task_id)
         if ctx.state != TaskState.PENDING_APPROVAL:
             raise ConflictError("任务不是待审批状态")
+        changed = ctx.ns("task").get("source_url_override") or {}
+        if changed:
+            selected = ctx.ns("share_selection")
+            folder_hint = changed.get("folder_id")
+            if (not (selected.get("folder_id") or selected.get("file_id"))
+                    or selected.get("share_code") != ctx.parsed.share_code
+                    or selected.get("provider") != "aliyun"
+                    or folder_hint and selected.get("folder_id") != folder_hint):
+                raise ConflictError(
+                    "更换分享地址后，请重新读取分享并确认来源文件夹或单集文件；"
+                    "链接带 /folder/ 时必须确认相同的文件夹 ID")
         if (ctx.raw.extra.get("manual_review")
                 or (ctx.raw.extra.get("manual_import") and ctx.raw.extra.get("manual_unlabeled"))):
             p = ctx.parsed
@@ -562,6 +574,60 @@ class TaskOpsMixin(ServiceBase):
             self._update(ctx, expected=ctx.state)
         return self.get_task(task_id)
 
+    def replace_share_url(self, task_id: str, url: str) -> dict[str, Any]:
+        """Replace only an unsent Aliyun source URL; never touch cloud data.
+
+        A new /folder/<id> is only a hint until the exact ID is returned by
+        a new read-only inventory and explicitly confirmed by the user.
+        """
+        ctx = self._require_context(task_id)
+        if "replace_share_url" not in self.task_actions(ctx):
+            raise ConflictError("只有尚未发起转存的阿里云盘任务可以更换分享地址")
+        link, code, password, folder_id = parse_aliyun_share_link(url)
+        old_code = ctx.parsed.share_code
+        previous_state = ctx.state
+        existing_url = next((u for u in ctx.raw.urls if share_provider(u) == "aliyun"), None)
+        if not existing_url:
+            old = _ALI_SHARE_RE.search(ctx.raw.text or "")
+            existing_url = old.group(0) if old else None
+        rewritten, replaced = _ALI_SHARE_RE.subn(lambda _: link, ctx.raw.text or "")
+        ctx.raw.text = rewritten if replaced else (ctx.raw.text.rstrip() + "\n" + link)
+        # Entity URLs take precedence over text in the parser: old entries
+        # must not silently override the new link on later re-recognition.
+        ctx.raw.urls = [link, *[u for u in ctx.raw.urls if share_provider(u) != "aliyun"]]
+        ctx.parsed.share_code = code
+        ctx.parsed.receive_code = password
+        ctx.parsed.raw_fields["share_provider"] = "aliyun"
+        selection = ctx.ns("share_selection")
+        selection.clear()
+        if folder_id:
+            selection["url_folder_id"] = folder_id
+        task = ctx.ns("task")
+        for key in ("skip", "force_single_copy", "force_copy_all", "force_missing_range",
+                    "user_approved", "user_reopened_duplicate", "retry_from"):
+            task.pop(key, None)
+        task["source_url_override"] = {
+            "url": link, "folder_id": folder_id, "previous_share_code": old_code,
+        }
+        task["generation"] = task.get("generation", 0) + 1
+        ctx.meta.pop("organize", None)
+        ctx.meta.pop("storage", None)  # no manifest/landed/receipt is permitted
+        for key in ("direct_existing", "pinned", "preview"):
+            ctx.ns("library").pop(key, None)
+        if ctx.parsed.media_type in ("tv", "anime") and len(ctx.parsed.episodes) == 1:
+            # The original post may announce E18 while the new source
+            # contains E01-E18. Do not copy the whole season by default.
+            ctx.source_rule["episodes_from"] = "message"
+        ctx.source_rule["approval_mode"] = "manual"
+        ctx.state, ctx.decision = TaskState.PENDING_APPROVAL, Decision.ASK
+        ctx.log(f"人工更换阿里云盘分享地址：{old_code or '未知'} → {code}；"
+                f"旧来源 {existing_url or '未记录'} 已失效。"
+                + (f" 链接指定文件夹 {folder_id}，须读取并确认。" if folder_id
+                   else " 须重新选择分享来源。")
+                + " 不发起网盘复制，不沿用旧源文件、去重选择或目标目录授权")
+        self._update(ctx, expected=previous_state, reset_retries=previous_state == TaskState.FAILED)
+        return self.get_task(task_id)
+
     def task_actions(self, ctx: PipelineContext) -> list[str]:
         """这条任务现在允许的人工操作（管理台按它显示按钮）；判断与各操作自己的检查一致。"""
         state, storage = ctx.state, ctx.meta.get("storage") or {}
@@ -606,6 +672,16 @@ class TaskOpsMixin(ServiceBase):
         )
         if eligible_all:
             out.append("force_copy_all")
+        if (state in (TaskState.PENDING_APPROVAL, TaskState.FAILED, TaskState.NEED_MANUAL)
+                or (state == TaskState.SKIPPED and
+                    ctx.ns("task").get("skip", {}).get("kind") == "duplicate")):
+            if (ctx.parsed and ctx.parsed.is_media
+                    and (ctx.source_rule.get("storage") or storage.get("provider")) == "aliyun"
+                    and (ctx.parsed.raw_fields or {}).get("share_provider") in (None, "aliyun")
+                    and not storage.get("manifest") and not storage.get("landed")
+                    and storage.get("phase") not in ("receiving", "stored", "organizing")
+                    and not (ctx.result or {}).get("storage_verified")):
+                out.append("replace_share_url")
         if state == TaskState.PENDING_APPROVAL:
             out += ["approve", "reject"]
             if subscriptions.subscribable(ctx) and not subscriptions.subscribed(self.store.subscriptions(), ctx):
@@ -715,8 +791,12 @@ class TaskOpsMixin(ServiceBase):
         key = f"{provider}:{ctx.parsed.share_code}"
         preference = (self.store.state_get("share_folder_preferences", "items", {}) or {}).get(key)
         selection = ctx.ns("share_selection")
+        hint = selection.get("url_folder_id")
+        if hint and not any(f["folder_id"] == hint for f in folders):
+            raise ConflictError("新链接中的 /folder/ 文件夹在分享中不存在或没有视频，"
+                                "请核实分享地址，再更换")
         selected = (None if selection.get("file_id") else
-                    selection.get("folder_id") or (preference or {}).get("folder_id"))
+                    selection.get("folder_id") or hint or (preference or {}).get("folder_id"))
         return {"folders": folders, "files": files,
                 "selected_file_id": ctx.ns("share_selection").get("file_id"),
                 "selected_folder_id": selected,
@@ -733,6 +813,10 @@ class TaskOpsMixin(ServiceBase):
             raise ConflictError("强制转存必须选择精确的单集源文件，不能只选择版本文件夹")
         if not folder_id or len(folder_id) > 128:
             raise ValueError("文件夹 ID 无效")
+        hinted = ctx.ns("share_selection").get("url_folder_id")
+        if hinted and folder_id != hinted:
+            raise ConflictError("分享链接指定了 /folder/ 文件夹，请确认链接中的相同文件夹，"
+                                "或重新修改分享地址")
         preview = self.share_folders(task_id)
         folder = next((entry for entry in preview["folders"] if entry["folder_id"] == folder_id), None)
         if folder is None:
@@ -775,6 +859,8 @@ class TaskOpsMixin(ServiceBase):
         ctx, provider = self._selectable_share_task(task_id)
         if ctx.ns("task").get("force_missing_range") or ctx.ns("task").get("force_copy_all"):
             raise ConflictError("批量/全部转存必须选择一个完整分享版本文件夹，而不是单集视频")
+        if ctx.ns("share_selection").get("url_folder_id"):
+            raise ConflictError("分享链接已指定 /folder/ 文件夹，请先在分享目录中确认该文件夹")
         if not file_id or len(file_id) > 128:
             raise ValueError("源文件 ID 无效")
         only = ctx.ns("share_selection").get("only_episodes") or []
