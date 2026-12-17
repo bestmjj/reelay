@@ -14,7 +14,7 @@ from typing import Any
 
 from .. import messages, repair, source_audit, subscriptions
 from ..media import is_video
-from ..parse_rules import _ALI_SHARE_RE, parse_aliyun_share_link, share_provider
+from ..parse_rules import _ALI_SHARE_RE, _PWD_RE, parse_aliyun_share_link, share_provider
 from ..contracts import Decision, ParsedResource, PipelineContext, TaskState
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import ConflictError, NotFoundError, ServiceBase
@@ -590,8 +590,13 @@ class TaskOpsMixin(ServiceBase):
         if not existing_url:
             old = _ALI_SHARE_RE.search(ctx.raw.text or "")
             existing_url = old.group(0) if old else None
-        rewritten, replaced = _ALI_SHARE_RE.subn(lambda _: link, ctx.raw.text or "")
-        ctx.raw.text = rewritten if replaced else (ctx.raw.text.rstrip() + "\n" + link)
+        # Stale extraction codes in old Telegram text must not override
+        # a new share's password during a later reparse.
+        cleaned_text = _PWD_RE.sub("", ctx.raw.text or "")
+        rewritten, replaced = _ALI_SHARE_RE.subn(lambda _: link, cleaned_text)
+        ctx.raw.text = rewritten if replaced else (cleaned_text.rstrip() + "\n" + link)
+        if password:
+            ctx.raw.text += f"\n提取码：{password}"
         # Entity URLs take precedence over text in the parser: old entries
         # must not silently override the new link on later re-recognition.
         ctx.raw.urls = [link, *[u for u in ctx.raw.urls if share_provider(u) != "aliyun"]]

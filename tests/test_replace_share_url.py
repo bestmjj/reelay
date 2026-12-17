@@ -156,6 +156,24 @@ class ReplaceAliyunTaskTests(WebCase):
         self.assertFalse(queued.ns("storage").get("manifest"))
         self.assertFalse(queued.ns("storage").get("landed"))
 
+    def test_old_extraction_code_cannot_leak_into_new_share(self):
+        original = self.app.state.store.get_task(self.ctx.task_id)
+        original.raw.text += " 提取码：zZ99"
+        self.app.state.store.save_task(original)
+        response = self.replace(LINK + "?pwd=Ab12")
+        self.assertEqual(response.status_code, 200, response.text)
+        changed = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(changed.parsed.receive_code, "Ab12")
+        self.assertIn("提取码：Ab12", changed.raw.text)
+        self.assertNotIn("zZ99", changed.raw.text)
+        self.assertEqual(parse_share_url(changed.raw.text, changed.raw.urls)[2], "Ab12")
+        response = self.replace(LINK)
+        self.assertEqual(response.status_code, 200, response.text)
+        changed = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertIsNone(changed.parsed.receive_code)
+        self.assertNotIn("Ab12", changed.raw.text)
+        self.assertIsNone(parse_share_url(changed.raw.text, changed.raw.urls)[2])
+
     def test_invalid_or_nonmatching_link_is_not_saved(self):
         bad = self.replace("https://alipan.com.evil/s/ABC12345")
         self.assertEqual(bad.status_code, 422)
