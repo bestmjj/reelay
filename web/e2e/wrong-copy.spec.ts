@@ -58,8 +58,8 @@ test('completed E247 displays its 4K.mp4 source and quarantines wrong dedup with
         }] } },
       },
       source_audit: audit(),
-      actions: !quarantined ? ['quarantine_wrong_source'] :
-        resolved ? [] : ['resolve_quarantine'],
+      actions: !quarantined ? ['quarantine_wrong_source', 'select_destination'] :
+        resolved ? ['select_destination'] : ['resolve_quarantine', 'select_destination'],
     } });
   });
   await page.route('**/api/tasks/wrong-e247/quarantine-wrong-copy', async (route) => {
@@ -80,6 +80,8 @@ test('completed E247 displays its 4K.mp4 source and quarantines wrong dedup with
   });
   await page.goto(`${ROOT}/tasks`);
   await page.getByRole('button', { name: /吞噬星空/ }).first().click();
+  await expect(page.getByText('自选保存位置（当前任务）')).toBeVisible();
+  await expect(page.getByRole('button', { name: '浏览阿里云盘选择保存位置' })).toBeVisible();
   await expect(page.getByText('实际转存来源核验')).toBeVisible();
   await expect(page.getByText('洛DA/4K.mp4')).toBeVisible();
   await expect(page.getByText(/没有可核验的集号/)).toBeVisible();
