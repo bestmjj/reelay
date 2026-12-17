@@ -78,9 +78,10 @@ interface TaskMeta {
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
-  share_selection?: { folder_id?: string; path?: string; file_id?: string; only_episodes?: number[];
+  share_selection?: { folder_id?: string; url_folder_id?: string; path?: string; file_id?: string; only_episodes?: number[];
     file_name?: string; file_path?: string; file_size?: number };
-  task?: { force_single_copy?: { season: number; episode: number };
+  task?: { source_url_override?: { url: string; folder_id: string | null; previous_share_code: string | null };
+    force_single_copy?: { season: number; episode: number };
     force_missing_range?: { season: number; episodes: number[]; effective_episodes?: number[] };
     force_copy_all?: { season: number; source_files?: Array<{ id: string; name: string; episode: number }>;
       approved_files?: Array<{ id: string; name: string; episode: number }> } };
@@ -118,6 +119,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const [shareFolders, setShareFolders] = useState<IShareFolderPreview | null>(null);
   const [shareFolderId, setShareFolderId] = useState('');
   const [shareFileId, setShareFileId] = useState('');
+  const [shareUrlInput, setShareUrlInput] = useState('');
   const [rememberShareFolder, setRememberShareFolder] = useState(true);
   const [shareFolderBusy, setShareFolderBusy] = useState(false);
   const [wrongCopyReason, setWrongCopyReason] = useState('');
@@ -140,6 +142,13 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     const selection = detail?.context.meta?.share_selection;
     setOnlyEpisodesText(Array.isArray(selection?.only_episodes)
       ? selection.only_episodes.join(', ') : '');
+    const raw = detail?.context.raw;
+    setShareUrlInput(
+      (detail?.context.meta?.task as TaskMeta['task'] | undefined)?.source_url_override?.url
+      ?? raw?.urls.find((u) => /^https?:\/\/(?:www\.)?(?:alipan\.com|aliyundrive\.com)\/s\//i.test(u))
+      ?? raw?.text.match(/https?:\/\/(?:www\.)?(?:alipan\.com|aliyundrive\.com)\/s\/[^\s]+/i)?.[0]
+      ?? '',
+    );
     if (!sameTaskAndWork) {
       setTargetDir('');  // 空值 = 审批时按自动分类、重新整理时保持当前目录
       setExistingFolder(null);
@@ -284,6 +293,33 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       onChanged?.();
     } catch (err) {
       toast.error(errorMessage(err, '解除隔离失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const replaceShareUrl = async () => {
+    if (!detail || !shareUrlInput.trim()) return;
+    const incoming = shareUrlInput.trim();
+    if (!window.confirm(
+      '确定只更换这条任务的阿里云盘来源地址？'
+      + '\\n旧分享下已选择的源文件、版本和目标文件夹会被清空，必须重新确认。'
+      + '\\n此操作不会转存或删除云盘文件，也不会修改其他订阅。',
+    )) return;
+    setBusy(true);
+    try {
+      const updated = await taskApi.replaceShareUrl(detail.task_id, incoming);
+      loaded.mutate(() => updated);
+      setShareFolders(null);
+      setShareFolderId('');
+      setShareFileId('');
+      setExistingFolder(null);
+      setTargetDir('');
+      setRememberShareFolder(false);
+      toast.success('已保存新分享地址；请读取分享并确认正确的文件夹或单集来源');
+      onChanged?.();
+    } catch (err) {
+      toast.error(errorMessage(err, '无法更换分享地址'));
     } finally {
       setBusy(false);
     }
@@ -564,6 +600,13 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   };
   const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
   const currentSeason = `Season ${String(parsed?.season ?? 1).padStart(2, '0')}`;
+  const sourceChange = meta.task?.source_url_override;
+  const sourceChangeBlock = !sourceChange ? null
+    : sourceChange.folder_id && meta.share_selection?.folder_id !== sourceChange.folder_id
+      ? '新分享地址带 /folder/，必须读取分享并确认链接指定的文件夹'
+      : !meta.share_selection?.folder_id && !meta.share_selection?.file_id
+        ? '更换地址后必须重新确认分享来源，不能直接使用旧来源记录'
+        : null;
   const forceBlockReason = !forcedCopy && !forcedRange && !forcedAll ? null
     : hasPendingMetadataEdits ? '识别结果有未保存的修改，请先点击「保存修改」'
     : forcedCopy && !meta.share_selection?.file_id
@@ -577,11 +620,12 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     : destinationMode !== 'exact' ? '保存方式必须选择「直接存入所选文件夹」'
     : null;
 
+  const approvalBlock = forceBlockReason ?? sourceChangeBlock;
   const footer = detail && detail.actions.length ? (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      {can('approve') && forceBlockReason ? (
+      {can('approve') && approvalBlock ? (
         <p role="status" className="w-full text-xs text-destructive">
-          暂时无法提交：{forceBlockReason}。
+          暂时无法提交：{approvalBlock}。
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -639,7 +683,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
         ) : null}
         {can('reject') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reject')} className="text-destructive"><X />忽略</Button> : null}
         {can('approve') ? <Button size="sm"
-              disabled={busy || Boolean(forceBlockReason) || Boolean(hasPendingMetadataEdits)
+              disabled={busy || Boolean(approvalBlock) || Boolean(hasPendingMetadataEdits)
                 || (requireExplicitTarget && !targetDir && !existingFolder)
                 || Boolean(existingFolder && !existingFolder.driveId)}
               onClick={() => void run('approve')}><Check />{forcedAll ? '确认全部转存' : forcedRange ? '确认批量补回缺集' : forcedCopy ? '确认强制转存本集' : '确认转存'}</Button> : null}
@@ -918,6 +962,31 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               <p className="text-xs text-destructive">
                 请务必核对季号、集号及源文件 ID。强制复制并不证明已有库内版本与新版本相同。
               </p>
+            </Section>
+          ) : null}
+          {can('replace_share_url') ? (
+            <Section title="更换阿里云盘分享地址（仅本任务）" icon={RefreshCw}>
+              <p className="text-xs leading-5 text-muted-foreground">
+                可以粘贴新的完整分享链接，例如 https://www.alipan.com/s/分享码/folder/文件夹ID。
+                更换后需要重新读取并确认源文件夹或视频；不会沿用旧分享中的源文件 ID，
+                也不会修改其他订阅或自动转存。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input aria-label="新的阿里云盘分享地址" className="min-w-60 flex-1"
+                  placeholder="https://www.alipan.com/s/..."
+                  value={shareUrlInput} disabled={busy}
+                  onChange={(e) => setShareUrlInput(e.target.value)} />
+                <Button variant="outline" size="sm" disabled={busy || !shareUrlInput.trim()}
+                  onClick={() => void replaceShareUrl()}>保存新地址</Button>
+              </div>
+              {sourceChange ? (
+                <p className="text-xs text-primary">
+                  当前已更换：{sourceChange.url}
+                  {sourceChange.folder_id
+                    ? `。链接指定文件夹 ${sourceChange.folder_id}，请在下方读取后确认同一文件夹。`
+                    : '。请在下方重新确认分享来源。'}
+                </p>
+              ) : null}
             </Section>
           ) : null}
           {can('select_episodes') ? (

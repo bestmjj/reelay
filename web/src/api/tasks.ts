@@ -79,6 +79,9 @@ export const taskApi = {
     post(`tasks/${taskId}/quarantine-wrong-copy`, { reason }),
   resolveWrongCopy: (taskId: string) =>
     post(`tasks/${taskId}/resolve-wrong-copy`, { confirmation: '我已核对并处理错片' }),
+  /** Replace this unsent task's Aliyun share/folder URL. Does not transfer or validate cloud files. */
+  replaceShareUrl: (taskId: string, url: string) =>
+    post<ITaskDetail>(`tasks/${taskId}/replace-share-url`, { url }),
   shareFolders: (taskId: string) =>
     get<IShareFolderPreview>(`tasks/${taskId}/share-folders`),
   chooseShareFolder: (taskId: string, folderId: string, remember = true) =>
