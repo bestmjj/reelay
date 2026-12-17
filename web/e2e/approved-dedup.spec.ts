@@ -27,7 +27,7 @@ test('approved but deduplicated show is not falsely displayed as user ignored', 
   });
   await page.route('**/api/tasks/mock-duplicate-1', async (route) => {
     await route.fulfill({ json: {
-      ...item, actions: [], source_audit: { available: false },
+      ...item, actions: ['select_destination'], source_audit: { available: false },
       context: {
         task_id: item.task_id, state: item.state,
         raw: { source: '@shareAliyun', msg_id: 'test1',
@@ -50,4 +50,6 @@ test('approved but deduplicated show is not falsely displayed as user ignored', 
   await page.getByRole('button', { name: /小城良方/ }).first().click();
   await expect(page.getByText('安全去重：没有进行新的转存')).toBeVisible();
   await expect(page.getByText(reason, { exact: true })).toBeVisible();
+  await expect(page.getByText('自选保存位置（当前任务）')).toBeVisible();
+  await expect(page.getByRole('button', { name: '浏览阿里云盘选择保存位置' })).toBeVisible();
 });
