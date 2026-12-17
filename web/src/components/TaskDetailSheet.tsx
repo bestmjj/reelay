@@ -1032,7 +1032,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 onClick={() => void browseShareFolders()}>
                 <FolderTree />{shareFolders ? '刷新分享文件夹' : '读取分享文件夹'}
               </Button>
-              {!forcedAll && shareFolders?.files?.length ? (
+              {!forcedAll && !meta.share_selection?.url_folder_id && shareFolders?.files?.length ? (
                 <div className="space-y-2 rounded-lg border p-3">
                   <p className="text-sm font-semibold">精确选择单集源视频（推荐）</p>
                   <Select aria-label="精确选择分享源文件" value={shareFileId}

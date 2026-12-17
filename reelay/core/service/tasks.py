@@ -609,19 +609,25 @@ class TaskOpsMixin(ServiceBase):
             selection["url_folder_id"] = folder_id
         task = ctx.ns("task")
         for key in ("skip", "force_single_copy", "force_copy_all", "force_missing_range",
-                    "user_approved", "user_reopened_duplicate", "retry_from"):
+                    "user_approved", "user_reopened_duplicate", "retry_from",
+                    "promoted_simulation", "simulation_identity_changed"):
             task.pop(key, None)
         task["source_url_override"] = {
             "url": link, "folder_id": folder_id, "previous_share_code": old_code,
         }
         task["generation"] = task.get("generation", 0) + 1
+        # The previous simulation was tied to the old share code. A later
+        # reparse must use the new raw URL, not that obsolete preview.
+        ctx.raw.extra.pop("simulation_import", None)
+        ctx.raw.extra.pop("simulation_subscription_id", None)
         ctx.meta.pop("organize", None)
         ctx.meta.pop("storage", None)  # no manifest/landed/receipt is permitted
         for key in ("direct_existing", "pinned", "preview"):
             ctx.ns("library").pop(key, None)
-        if ctx.parsed.media_type in ("tv", "anime") and len(ctx.parsed.episodes) == 1:
+        if ctx.parsed.media_type in ("tv", "anime") and ctx.parsed.episodes:
             # The original post may announce E18 while the new source
-            # contains E01-E18. Do not copy the whole season by default.
+            # contains E01-E18. Keep the recognized episode range rather
+            # than silently expanding to all of the new share.
             ctx.source_rule["episodes_from"] = "message"
         ctx.source_rule["approval_mode"] = "manual"
         ctx.state, ctx.decision = TaskState.PENDING_APPROVAL, Decision.ASK
@@ -797,7 +803,7 @@ class TaskOpsMixin(ServiceBase):
         preference = (self.store.state_get("share_folder_preferences", "items", {}) or {}).get(key)
         selection = ctx.ns("share_selection")
         hint = selection.get("url_folder_id")
-        if hint and not any(f["folder_id"] == hint for f in folders):
+        if hint and not any(f["folder_id"] == hint and f["count"] > 0 for f in folders):
             raise ConflictError("新链接中的 /folder/ 文件夹在分享中不存在或没有视频，"
                                 "请核实分享地址，再更换")
         selected = (None if selection.get("file_id") else

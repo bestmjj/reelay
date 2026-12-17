@@ -186,6 +186,18 @@ class ReplaceAliyunTaskTests(WebCase):
                          .ns("share_selection"), {})
         self.assertEqual(self.client.post(self.api + "/approve", json={}).status_code, 409)
 
+    def test_prior_simulation_cannot_rebind_replacement_to_old_code(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.raw.extra.update({"simulation_import": True, "simulation_subscription_id": 12})
+        ctx.ns("task")["promoted_simulation"] = {
+            "parsed": {"share_code": "OLD01234"},
+        }
+        self.app.state.store.save_task(ctx)
+        self.assertEqual(self.replace().status_code, 200)
+        changed = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertNotIn("promoted_simulation", changed.ns("task"))
+        self.assertNotIn("simulation_import", changed.raw.extra)
+
     def test_same_share_new_folder_resets_old_file_binding(self):
         link = "https://www.alipan.com/s/OLD01234/folder/" + FOLDER
         self.assertEqual(self.replace(link).status_code, 200)
