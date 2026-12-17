@@ -166,6 +166,22 @@ class OnlyE18FromCopiedSeason(WebCase):
         self.assertEqual(self.drive.writes, [])
         self.assertEqual(self.drive.deleted, [])
 
+    def test_unrecognized_pending_work_may_choose_folder_but_cannot_copy(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.state = TaskState.PENDING_APPROVAL
+        ctx.parsed = ParsedResource(is_media=True, title=None,
+                                    media_type=None, share_code="gsQB8YFoLZQ")
+        ctx.ns("storage").clear()
+        ctx.result = None
+        self.app.state.store.save_task(ctx)
+        saved = self.select_target()
+        self.assertEqual(saved.status_code, 200, saved.text)
+        refused = self.client.post(self.url + "/approve", json={})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(self.app.state.store.get_task(ctx.task_id).state,
+                         TaskState.PENDING_APPROVAL)
+        self.assertEqual(self.drive.writes, [])
+
     def test_pending_approval_target_is_persisted_and_used_without_reselecting(self):
         ctx = self.app.state.store.get_task(self.ctx.task_id)
         ctx.state, ctx.decision = TaskState.PENDING_APPROVAL, Decision.ASK
