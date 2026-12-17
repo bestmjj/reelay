@@ -88,6 +88,14 @@ export const taskApi = {
     post<IShareFolderPreview>(`tasks/${taskId}/share-folder`, { folder_id: folderId, remember }),
   chooseShareFile: (taskId: string, fileId: string) =>
     post<IShareFolderPreview>(`tasks/${taskId}/share-file`, { file_id: fileId }),
+  /** Save an explicitly selected Aliyun target folder; does not move or copy. */
+  selectDestination: (taskId: string, folderId: string, driveId: string, mode: 'exact' | 'organized') =>
+    post<ITaskDetail>(`tasks/${taskId}/destination`, {
+      folder_id: folderId, drive_id: driveId, mode,
+    }),
+  /** Reorganize existing, verified cloud file IDs without another share copy. */
+  applyDestination: (taskId: string) =>
+    post<ITaskDetail>(`tasks/${taskId}/apply-destination`),
   /** Change only this task's target episodes. Empty list restores auto-selection. */
   selectEpisodes: (taskId: string, episodes: number[]) =>
     post<ITaskDetail>(`tasks/${taskId}/episode-selection`, { episodes }),

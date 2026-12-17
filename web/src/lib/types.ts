@@ -66,7 +66,7 @@ export interface IDashboard {
 export type TaskActionName =
   | 'approve' | 'reject' | 'retry' | 'reparse' | 'correct' | 'reorganize' | 'resolve_conflict'
   | 'reconcile' | 'accept_partial' | 'abandon' | 'dismiss' | 'subscribe' | 'choose_share_folder'
-  | 'quarantine_wrong_source' | 'resolve_quarantine' | 'reopen_duplicate' | 'force_reopen_duplicate' | 'force_missing_range' | 'force_copy_all' | 'replace_share_url' | 'organize_single_episode' | 'select_episodes' | 'repair_missing';
+  | 'quarantine_wrong_source' | 'resolve_quarantine' | 'reopen_duplicate' | 'force_reopen_duplicate' | 'force_missing_range' | 'force_copy_all' | 'replace_share_url' | 'select_destination' | 'apply_destination' | 'organize_single_episode' | 'select_episodes' | 'repair_missing';
 
 export interface IAlert {
   key: string;
