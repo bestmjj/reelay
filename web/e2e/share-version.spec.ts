@@ -85,3 +85,101 @@ test('pending Reelay task lets user choose only the DoVi shared-folder version',
   await expect(page.getByText(/已选择：Season 1 \(DoVi\)/)).toBeVisible();
   expect(saveRequests).toBe(0);
 });
+
+test('a pending task can replace its official Aliyun folder URL without silently copying old files', async ({ page }) => {
+  const setup = await page.request.post(`${ROOT}/api/auth/setup`, {
+    data: { password: 'reelay-e2e-password-123' },
+  });
+  if (!setup.ok()) {
+    const login = await page.request.post(`${ROOT}/api/auth/login`, {
+      data: { password: 'reelay-e2e-password-123' },
+    });
+    expect(login.ok()).toBeTruthy();
+  }
+  const oldUrl = 'https://www.alipan.com/s/OLD01234';
+  const folderId = '6870a0b150519338ad3a4a52a1f661cbfdca33ae';
+  const newUrl = `https://www.alipan.com/s/XGgtt1TJ8gd/folder/${folderId}`;
+  const now = Date.now() / 1000;
+  let updated = false;
+  let urlSubmissions = 0;
+  let copyRequests = 0;
+  const taskId = 'mock-url-change';
+  const parsed = {
+    is_media: true, is_ad: false, title: '李熊猫', media_type: 'anime',
+    year: 2026, season: 1, episodes: [18], resolution: '2160p',
+    reason: '更新至18集', confidence: 1, share_code: 'OLD01234',
+    raw_fields: { share_provider: 'aliyun' },
+  };
+  const item = {
+    task_id: taskId, state: 'pending_approval', source: '@shareAliyun',
+    created_at: now, updated_at: now, title: '李熊猫',
+    year: 2026, media_type: 'anime', season: 1, episodes: [18],
+    resolution: '2160p', reason: '更新至18集', size: null, error: null,
+    confidence: 1, confidence_caps: [], fallback: false, tmdb_matched: true,
+    poster_path: null, save_dir_alias: null, auto_dir: '动漫/国产动漫',
+    auto_path: null, episode_pairs: null, share: null,
+    preview: '更新至18集', storage_phase: null, has_landed: false,
+    organize_error: null, organize_conflict: null, transfer_partial: null,
+    release: null, release_tags: [], version: null, subscribed: false,
+    advice: null, actions: ['approve', 'reject', 'replace_share_url', 'choose_share_folder'],
+  };
+  function taskDetail() {
+    return {
+      ...item,
+      context: {
+        task_id: taskId, state: 'pending_approval',
+        raw: { source: '@shareAliyun', msg_id: 'e18', text: `李熊猫 E18 ${updated ? newUrl : oldUrl}`,
+          urls: [updated ? newUrl : oldUrl], received_at: now, extra: {} },
+        parsed: { ...parsed, share_code: updated ? 'XGgtt1TJ8gd' : 'OLD01234' },
+        decision: 'ask', save_dir_alias: null, save_dir_cid: null,
+        result: null, source_rule: { storage: 'aliyun', episodes_from: 'message' },
+        trail: [], meta: updated ? {
+          share_selection: { url_folder_id: folderId },
+          task: { source_url_override: {
+            url: newUrl, folder_id: folderId, previous_share_code: 'OLD01234',
+          } },
+        } : {},
+      },
+    };
+  }
+  await page.route('**/api/inbox?*', async (route) => {
+    const state = new URL(route.request().url()).searchParams.get('state');
+    await route.fulfill({ json: {
+      items: state === 'pending_approval' ? [item] : [],
+      save_dirs: ['默认'], save_dir_paths: { 默认: '/云盘/影视' },
+    } });
+  });
+  await page.route(`**/api/tasks/${taskId}`, async (route) => {
+    await route.fulfill({ json: taskDetail() });
+  });
+  await page.route(`**/api/tasks/${taskId}/replace-share-url`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ url: newUrl });
+    urlSubmissions++;
+    updated = true;
+    await route.fulfill({ json: taskDetail() });
+  });
+  await page.route(`**/api/tasks/${taskId}/share-folders`, async (route) => {
+    await route.fulfill({ json: {
+      folders: [{ folder_id: folderId, path: 'Season 01',
+                  count: 18, unrecognized: 0, episodes: [[1, 18]] }],
+      files: [], selected_file_id: null, selected_folder_id: folderId,
+      saved_preference: false, provider: 'aliyun',
+    } });
+  });
+  await page.route(`**/api/tasks/${taskId}/approve`, async (route) => {
+    copyRequests++;
+    await route.fulfill({ json: { ok: true } });
+  });
+  page.on('dialog', async (dialog) => { await dialog.accept(); });
+  await page.goto(`${ROOT}/inbox`);
+  await page.getByRole('button', { name: '查看 李熊猫 详情' }).click();
+  await expect(page.getByText('更换阿里云盘分享地址（仅本任务）')).toBeVisible();
+  await page.getByRole('textbox', { name: '新的阿里云盘分享地址' }).fill(newUrl);
+  await page.getByRole('button', { name: '保存新地址' }).click();
+  await expect(page.getByText(/链接指定文件夹 6870a0b1/)).toBeVisible();
+  await expect(page.getByText(/暂时无法提交：新分享地址带/)).toBeVisible();
+  await page.getByRole('button', { name: '读取分享文件夹' }).click();
+  await expect(page.getByRole('combobox', { name: '分享版本' })).toHaveValue(folderId);
+  expect(urlSubmissions).toBe(1);
+  expect(copyRequests).toBe(0);
+});
