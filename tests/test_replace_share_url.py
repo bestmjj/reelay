@@ -48,7 +48,7 @@ class ParseShareLinkTests(unittest.TestCase):
             "https://www.alipan.com.evil.com/s/XGgtt1TJ8gd",
             "https://user:pass@www.alipan.com/s/XGgtt1TJ8gd",
             "https://www.alipan.com:443/s/XGgtt1TJ8gd",
-            "https://www.alipan.com/s/XGgtt1TJ8gd/folder/not-an-id",
+            "https://www.alipan.com/s/XGgtt1TJ8gd/folder/short",
             "https://www.alipan.com/s/XGgtt1TJ8gd/folder/",
             "https://www.alipan.com/s/XGgtt1TJ8gd/../../root",
             LINK + "#hidden",
