@@ -42,7 +42,7 @@ from .media import pairs_label, summarize_pairs
 from .parse_rules import prefilter_reason
 from .validation import validate_resource
 from .contracts import ParsedResource
-from . import confidence, existing_media, ignored, messages, repair, runtime, subscriptions, works
+from . import confidence, existing_media, ignored, messages, repair, runtime, series_folders, subscriptions, works
 
 log = logging.getLogger("reelay.pipeline")
 
@@ -614,7 +614,7 @@ class Pipeline:
             if provider != "aliyun" or existing.get("provider") != "aliyun":
                 raise ValueError("已有剧集目录仅允许用于阿里云盘任务")
             mode = existing.get("mode", "existing")
-            if mode not in ("existing", "exact", "organized", "repair"):
+            if mode not in ("existing", "exact", "organized", "series", "repair"):
                 raise ValueError("保存方式发生变化，需要重新确认目标目录")
             if (not ctx.parsed or ctx.parsed.title != existing.get("title")
                     or (existing.get("media_type") is not None
@@ -646,6 +646,73 @@ class Pipeline:
             cid = existing["id"]
             ctx.log(f"再次核验指定阿里云盘目标目录：{existing['path']}（{mode}）")
         ctx.save_dir_alias, ctx.save_dir_cid = alias, cid
+
+    async def _inspect_series_root(self, ctx: PipelineContext, storage) -> list[str]:
+        """Reuse a proven same-show folder, then organize INSIDE it by Season.
+
+        This runs before any share-copy call. The selected root stays bound
+        to a real cloud ID, drive and current path. Ambiguous title/season
+        aliases require manual selection rather than another top-level folder.
+        """
+        p = ctx.parsed
+        ns = ctx.ns("library")
+        if (not p or not p.title or p.media_type not in ("tv", "anime")
+                or not p.episodes or ns.get("direct_existing")):
+            return []
+        from reelay.plugins.organizer import build_plan
+        from .tmdb import normalize as normalize_title
+
+        category = (ns.get("relative_category") or "").strip("/")
+        season = p.season or 1
+        episode = p.episodes[0]
+        if not isinstance(episode, int) or not 1 <= episode <= 9999:
+            return []
+        probe = [{"id": "__series_probe__", "name": f"S{season:02d}E{episode:03d}.mp4",
+                  "size": 1}]
+        with self.scope(ctx):
+            preview = build_plan(p, probe, category)
+        if len(preview) != 1:
+            return []
+        pieces = preview[0]["target_dir"].split("/")
+        prefix = [x for x in category.split("/") if x]
+        if pieces[:len(prefix)] != prefix or len(pieces) <= len(prefix):
+            return []
+        folder_name = pieces[len(prefix)]
+        title, _ = series_folders.folder_title(folder_name)
+        if normalize_title(title) != normalize_title(p.title):
+            # Custom naming may not use the standard <title>/Season layout.
+            # Do not infer a different root or move the user's files.
+            return []
+        with self.scope(ctx):
+            result = await asyncio.to_thread(
+                series_folders.inspect_series_parent,
+                storage, str(ctx.save_dir_cid), category, folder_name,
+            )
+        if result["root"]:
+            row = result["root"]
+            with self.scope(ctx):
+                fs = storage.library()
+                attr = await asyncio.to_thread(fs.get_attr, row["id"])
+                cloud_path = await asyncio.to_thread(storage.dir_path, row["id"])
+                drive_id = str(storage.client.drive_id)
+            if (not attr.get("is_dir") or str(attr.get("id")) != str(row["id"])
+                    or attr.get("name") != row["name"] or not cloud_path
+                    or not cloud_path.startswith("/")
+                    or any(part.startswith(".reelay-") for part in cloud_path.split("/"))):
+                raise ValueError("原作品目录已被移动或无法确认，停止转存")
+            ns["direct_existing"] = {
+                "id": str(row["id"]), "drive_id": drive_id, "path": cloud_path,
+                "title": p.title, "media_type": p.media_type, "season": p.season,
+                "pairs": [list(pair) for pair in ctx.episode_pairs()],
+                "share_code": p.share_code, "provider": "aliyun",
+                "mode": "series", "auto_reused": True,
+            }
+            ns.pop("relative_category", None)
+            ns.pop("category_path", None)
+            ctx.save_dir_cid = str(row["id"])
+            ctx.log(f"已核验并复用原作品目录 {cloud_path}；新文件将在其中按 Season 分季，"
+                    "不会建立第二个顶层作品目录")
+        return result["suspicious"]
 
     def _skip_duplicate(self, ctx: PipelineContext, reason: str) -> None:
         """No cloud write occurred: preserve *why* an approved task was skipped.
@@ -808,6 +875,24 @@ class Pipeline:
                 self.store.save_task(ctx)
                 return
             self._resolve_directory(ctx)
+            if provider_name == "aliyun" and not (forced or forced_range or forced_all or repair_info):
+                try:
+                    related = await self._inspect_series_root(ctx, storage)
+                except Exception as exc:
+                    await self._fail(
+                        ctx, f"无法核验已有作品目录，停止创建新目录：{exc}",
+                        retry_from=TaskState.QUEUED, auto_retry=False)
+                    return
+                if related:
+                    ctx.ns("library")["possible_series_folders"] = related
+                    await self._fail(
+                        ctx, "发现疑似同系列的已有目录：" +
+                        "、".join(f"「{name}」" for name in related[:4]) +
+                        "。尚未转存。请在「自选保存位置」选择现有作品文件夹，"
+                        "使用「在已有作品目录内按季归档」；"
+                        "不能仅凭年番/篇章名自动合并或创建另一个作品目录。",
+                        retry_from=TaskState.QUEUED, auto_retry=False)
+                    return
             if forced_range:
                 try:
                     with self.scope(ctx):
