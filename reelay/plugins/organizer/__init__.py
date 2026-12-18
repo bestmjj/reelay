@@ -471,7 +471,7 @@ class Organizer(_MediaLibrary):
                 template_title, template_id = folder_title(pieces[0] if pieces else "")
                 if (len(pieces) < 2
                         or tmdb.normalize(template_title) != tmdb.normalize(ctx.parsed.title)
-                        or not re.fullmatch(r"Season[ ._-]*\\d{1,3}", pieces[1], re.I)):
+                        or not re.fullmatch(r"Season[ ._-]*\d{1,3}", pieces[1], re.I)):
                     raise ValueError("当前剧集命名模板无法安全复用作品目录，"
                                      "应采用「作品目录/Season XX/文件名」结构")
                 item["target_dir"] = "/".join(pieces[1:])
