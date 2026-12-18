@@ -92,6 +92,69 @@ def suspicious_siblings(intended: str, existing: Iterable[str]) -> list[str]:
     return sorted(set(out), key=lambda x: (len(x), x))[:8]
 
 
+def _folder_year(name: str) -> int | None:
+    """Use the year in a recognized work-folder suffix, not a yearly batch."""
+    title = _TMDB.sub("", (name or "").strip()).strip()
+    match = _YEAR.search(title)
+    return int(match.group(0).strip(" ()")) if match else None
+
+
+def choose_existing_root(intended: str, entries: Iterable[dict]) -> dict:
+    """Choose one existing series root only when identity is defensible.
+
+    Prefer equal TMDB IDs. Without both IDs, allow an exact normalized
+    canonical name AND equal known first-air year. Everything else requires
+    human review; a short name, bare numeric suffix, or arc subtitle never
+    gets an automatic merge. Returned cloud IDs are read-only references.
+    """
+    rows = [row for row in entries if row.get("is_dir") and row.get("name")]
+    names = [row["name"] for row in rows]
+    if intended in names:
+        return {"root": None, "suspicious": []}
+    target, target_id = folder_title(intended)
+    target_name, target_year = tmdb.normalize(target), _folder_year(intended)
+    strong = []
+    for row in rows:
+        label = row["name"]
+        text, rid = folder_title(label)
+        normalized, yr = tmdb.normalize(text), _folder_year(label)
+        same_id = bool(target_id and rid and target_id == rid)
+        compatible_id = not (target_id and rid and target_id != rid)
+        exact_year = bool(target_year and yr and target_year == yr)
+        if same_id or (compatible_id and target_name and normalized == target_name and exact_year):
+            strong.append(row)
+    suspicious = suspicious_siblings(intended, names)
+    if len(strong) == 1:
+        # If multiple visually related roots exist, let the user choose;
+        # do not silently select one and create further split directories.
+        competing = [name for name in suspicious if name != strong[0]["name"]]
+        if not competing:
+            return {"root": strong[0], "suspicious": []}
+    return {"root": None, "suspicious": sorted(set(
+        [*suspicious, *[row["name"] for row in strong]]
+    ))[:8]}
+
+
+def inspect_series_parent(
+    storage, base_cid: str, relative_category: str, intended_work_folder: str,
+) -> dict:
+    """Inspect the immediate show directories under a known save category."""
+    fs = storage.library()
+    parent = str(base_cid)
+    category = [p for p in (relative_category or "").split("/") if p]
+    if len(category) > 6 or any(p in (".", "..") for p in category):
+        raise ValueError("分类路径异常，停止自动创建作品目录")
+    for piece in category:
+        rows = fs.iterdir(parent)
+        matched = [entry for entry in rows if entry.get("is_dir") and entry.get("name") == piece]
+        if not matched:
+            return {"root": None, "suspicious": []}
+        if len(matched) != 1:
+            raise ValueError("分类路径存在重复同名文件夹，停止自动创建作品目录")
+        parent = str(matched[0]["id"])
+    return choose_existing_root(intended_work_folder, fs.iterdir(parent))
+
+
 def check_existing_series_root(
     storage, base_cid: str, relative_category: str, intended_work_folder: str,
 ) -> list[str]:
