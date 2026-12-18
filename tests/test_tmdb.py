@@ -149,7 +149,9 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.parsed.episodes, [21])
         self.assertEqual(ctx.parsed.raw_fields["tmdbid"], 223911)
         self.assertEqual(ctx.ns("tmdb")["seasonal_alias"]["to"], "仙逆")
-        self.assertEqual(called.call_count, 2)
+        # Normal anime matching first tries tv + movie; fallback retries
+        # the canonical TV name with no year restriction.
+        self.assertEqual(called.call_count, 3)
 
     async def test_arc_subtitle_does_not_silently_change_series_identity(self):
         ctx = message()
@@ -161,7 +163,7 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
                 patch.object(tmdb, "best_match", return_value=(None, [])) as lookup:
             await TmdbEnrich().run(ctx)
         self.assertEqual(ctx.parsed.title, "凡人修仙传：慕兰之战")
-        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(lookup.call_count, 2)
         self.assertNotIn("seasonal_alias", ctx.ns("tmdb"))
 
     async def test_movie_match_keeps_ai_origin_country(self):
