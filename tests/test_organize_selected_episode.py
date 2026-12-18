@@ -24,6 +24,10 @@ class FakeExistingSeason:
             "id": "existing-e18", "name": "李熊猫 - S01E17 - 2160p.mp4",
             "size": 999, "parent_id": "season-dir", "is_dir": False,
         }
+        self.items["show-dir"] = {
+            "id": "show-dir", "name": "李熊猫 (2026)", "is_dir": True,
+            "size": 0, "parent_id": "root",
+        }
         self.items["season-dir"] = {
             "id": "season-dir", "name": "Season 01", "is_dir": True,
             "size": 0, "parent_id": "show-dir",
@@ -127,7 +131,8 @@ class OnlyE18FromCopiedSeason(WebCase):
             patch.object(provider, "client", SimpleNamespace(drive_id="drive-resource")),
             patch.object(provider, "library", return_value=self.drive),
             patch.object(provider, "dir_path", side_effect=lambda cid: {
-                "stage-dir": "/.reelay-test", "season-dir": "/李熊猫 (2026)/Season 01",
+                "stage-dir": "/.reelay-test", "show-dir": "/李熊猫 (2026)",
+                "season-dir": "/李熊猫 (2026)/Season 01",
                 "wrong-season-dir": "/其他剧 (2026)/Season 01",
             }.get(str(cid))),
         ):
@@ -237,6 +242,17 @@ class OnlyE18FromCopiedSeason(WebCase):
         self.assertEqual(saved.ns("library")["direct_existing"]["id"], "season-dir")
         self.assertNotIn("apply_destination", self.client.get(self.url).json()["actions"])
         self.assertEqual(self.client.post(self.url + "/apply-destination").status_code, 409)
+
+    def test_selecting_series_root_uses_existing_season_for_e18_only(self):
+        self.assertEqual(self.select_target("series", "show-dir").status_code, 200)
+        response = self.client.post(self.url + "/apply-destination")
+        self.assertEqual(response.status_code, 200, response.text)
+        queued = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(queued.state, TaskState.QUEUED)
+        self.assertEqual(queued.save_dir_cid, "season-dir")
+        self.assertEqual(queued.ns("organize")["single_episode"]["source_id"], "landed-18")
+        self.assertEqual(self.drive.writes, [])
+        self.assertEqual(self.drive.deleted, [])
 
     def test_e18_universal_apply_uses_only_single_verified_episode(self):
         self.assertEqual(self.select_target().status_code, 200)
