@@ -80,6 +80,20 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(search_kinds("movie", False), ["movie", "tv"])
         self.assertEqual(search_kinds(None, False), ["tv", "movie"])
 
+    async def test_year_bonus_is_not_mislabeled_as_title_similarity(self):
+        hit = {"id": 2, "title": "流浪地球2", "release_date": "2023-01-22",
+               "_kind": "movie", "_score": 1.1}
+        ctx = message()
+        ctx.parsed = ParsedResource(is_media=True, title="流浪地球2",
+                                    year=2023, media_type="movie", share_code="abc123")
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "best_match", return_value=(hit, [hit])):
+            await TmdbEnrich().run(ctx)
+        trail = "\n".join(ctx.trail)
+        self.assertIn("片名相似度 100%", trail)
+        self.assertIn("综合匹配分 1.10", trail)
+        self.assertIn("含同年加分", trail)
+
     async def test_unknown_type_searches_tv_and_movie_and_takes_the_closer_match(self):
         from reelay.providers.parser import _regex_parse
         share = "https://115.com/s/abc123?password=abcd"
@@ -112,6 +126,45 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
         with secret_store.override(tmdb_api_key="k"), patch.object(tmdb, "best_match", side_effect=lambda kind, *a, **k: hits[kind]):
             await TmdbEnrich().run(ctx)
         self.assertEqual(ctx.parsed.media_type, "movie")
+
+    async def test_year_batch_alias_uses_original_tmdb_first_air_year(self):
+        original = {"id": 223911, "name": "仙逆", "first_air_date": "2023-09-25",
+                    "_kind": "tv", "_score": 1.0}
+        ctx = message()
+        ctx.parsed = ParsedResource(
+            is_media=True, title="仙逆 年番3", year=2026, season=3,
+            media_type="anime", episodes=[21], share_code="abc123",
+        )
+        def match(kind, title, year, **kwargs):
+            if title == "仙逆 年番3":
+                return (None, [])
+            if (kind, title, year) == ("tv", "仙逆", None):
+                return (original, [original])
+            return (None, [])
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "best_match", side_effect=match) as called:
+            await TmdbEnrich().run(ctx)
+        self.assertEqual((ctx.parsed.title, ctx.parsed.year, ctx.parsed.season),
+                         ("仙逆", 2023, 3))
+        self.assertEqual(ctx.parsed.episodes, [21])
+        self.assertEqual(ctx.parsed.raw_fields["tmdbid"], 223911)
+        self.assertEqual(ctx.ns("tmdb")["seasonal_alias"]["to"], "仙逆")
+        # Normal anime matching first tries tv + movie; fallback retries
+        # the canonical TV name with no year restriction.
+        self.assertEqual(called.call_count, 3)
+
+    async def test_arc_subtitle_does_not_silently_change_series_identity(self):
+        ctx = message()
+        ctx.parsed = ParsedResource(
+            is_media=True, title="凡人修仙传：慕兰之战", year=2026,
+            media_type="anime", season=3, episodes=[1],
+        )
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "best_match", return_value=(None, [])) as lookup:
+            await TmdbEnrich().run(ctx)
+        self.assertEqual(ctx.parsed.title, "凡人修仙传：慕兰之战")
+        self.assertEqual(lookup.call_count, 2)
+        self.assertNotIn("seasonal_alias", ctx.ns("tmdb"))
 
     async def test_movie_match_keeps_ai_origin_country(self):
         with secret_store.override(tmdb_api_key="k"), \
