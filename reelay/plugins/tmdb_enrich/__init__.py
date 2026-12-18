@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ...core import tmdb
+from ...core import series_folders, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 
@@ -88,6 +88,25 @@ class TmdbEnrich:
             runtime.observe("tmdb", "failed", type(exc).__name__)
             return True  # 失败不阻断
 
+        if not hit and (p.media_type in ("tv", "anime") or p.episodes):
+            # A 2026 "年番3" can be part of a show which first aired in
+            # 2023. Do not change identities based on vague subtitles or
+            # numbered sequels; require an explicit season suffix AND an
+            # exact-title TV result from an unbounded-year TMDB lookup.
+            alias = series_folders.seasonal_base(p.title)
+            if alias:
+                try:
+                    seasonal, hints = await asyncio.to_thread(
+                        tmdb.best_match, "tv", alias, None,
+                        language=language, timeout=timeout)
+                    if (seasonal and tmdb.normalize(seasonal.get("name") or seasonal.get("title"))
+                            == tmdb.normalize(alias)):
+                        hit, candidates = seasonal, hints
+                        ns["seasonal_alias"] = {"from": p.title, "to": alias}
+                        ctx.log(f"季播标题「{p.title}」经 TMDB 精确确认属于原系列「{alias}」；"
+                                "只使用原作品名和首播年份，不自动修改季集")
+                except Exception as exc:
+                    log.warning("TMDB 季播别名补查失败：%s", exc)
         runtime.observe("tmdb", "connected")
         ns["candidates"] = candidates
         if not hit:
