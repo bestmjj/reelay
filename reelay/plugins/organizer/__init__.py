@@ -445,13 +445,43 @@ class Organizer(_MediaLibrary):
             if len(ns["plan"]) != len(by_source):
                 raise ValueError("补转整理计划缺少原目标文件")
         destination = ctx.ns("library").get("direct_existing") or {}
-        if destination and destination.get("mode", "existing") not in ("organized", "repair"):
-            # Explicit exact directory: retain standard filenames, but never
-            # create an extra <title>/Season tree under the user-chosen folder.
+        mode = destination.get("mode")
+        if mode == "series":
+            # Selected base is already the WORK folder. Only make Season XX
+            # underneath: <existing series>/Season XX/<video>.
+            # Never make <existing series>/<title>/Season XX.
+            from ...core.series_folders import folder_title, _folder_year
+
+            folder_name = destination.get("path", "").rstrip("/").rsplit("/", 1)[-1]
+            existing_title, existing_id = folder_title(folder_name)
+            work_id = str(ctx.parsed.raw_fields.get("tmdbid") or "")
+            same_id = bool(existing_id and work_id and existing_id == work_id)
+            if existing_id and work_id and existing_id != work_id:
+                raise ValueError("所选作品目录 TMDB ID 与识别结果不同，停止跨作品整理")
+            if not same_id and tmdb.normalize(existing_title) != tmdb.normalize(ctx.parsed.title):
+                raise ValueError("所选文件夹不是已识别作品的主目录；请先修正片名或选择正确作品")
+            existing_year = _folder_year(folder_name)
+            if (existing_year and ctx.parsed.year and existing_year != ctx.parsed.year
+                    and not same_id):
+                raise ValueError("所选作品目录年份不一致，无法确定是否为同一部作品")
+            if not (ctx.parsed.media_type in ("tv", "anime") or ctx.parsed.episodes):
+                raise ValueError("电影不应使用现有剧集主目录按季整理")
+            for item in ns["plan"]:
+                pieces = item["target_dir"].split("/")
+                template_title, template_id = folder_title(pieces[0] if pieces else "")
+                if (len(pieces) < 2
+                        or tmdb.normalize(template_title) != tmdb.normalize(ctx.parsed.title)
+                        or not re.fullmatch(r"Season[ ._-]*\\d{1,3}", pieces[1], re.I)):
+                    raise ValueError("当前剧集命名模板无法安全复用作品目录，"
+                                     "应采用「作品目录/Season XX/文件名」结构")
+                item["target_dir"] = "/".join(pieces[1:])
+        elif destination and mode not in ("organized", "repair"):
+            # Exact location is the final file directory. Never create
+            # another title/Season layer under a manually selected Season.
             for item in ns["plan"]:
                 item["target_dir"] = ""
-        # "organized": use chosen directory as root, building only the
-        # normal title/season tree (no AI/category prefix).
+        # "organized": selected folder is a category root and gets the
+        # normal title/Season tree; "series" is the existing title root.
         ns["base_cid"] = ctx.save_dir_cid
         ns["relative_category"] = relative_category
         ns.pop("error", None)
