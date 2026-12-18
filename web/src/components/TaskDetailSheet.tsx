@@ -79,7 +79,7 @@ interface TaskMeta {
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
   library?: { manual_destination?: { id: string; drive_id: string; path: string;
-    mode: 'exact' | 'organized'; provider: string } };
+    mode: 'exact' | 'organized' | 'series'; provider: string } };
   share_selection?: { folder_id?: string; url_folder_id?: string; path?: string; file_id?: string; only_episodes?: number[];
     file_name?: string; file_path?: string; file_size?: number };
   task?: { source_url_override?: { url: string; folder_id: string | null; previous_share_code: string | null };
@@ -113,7 +113,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const [singleLocation, setSingleLocation] = useState<Awaited<ReturnType<typeof taskApi.locateSingleEpisode>> | null>(null);
   const [singleLocationLoading, setSingleLocationLoading] = useState(false);
   const [existingFolder, setExistingFolder] = useState<PickedDir | null>(null);
-  const [destinationMode, setDestinationMode] = useState<'exact' | 'organized'>('exact');
+  const [destinationMode, setDestinationMode] = useState<'exact' | 'organized' | 'series'>('exact');
   const [repairReport, setRepairReport] = useState<IRepairReport | null>(null);
   const [repairSelected, setRepairSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -784,7 +784,10 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                   <p className="break-all font-medium">已保存目标：{manualDestination.path}</p>
                   <p className="text-muted-foreground">
                     {manualDestination.mode === 'exact'
-                      ? '直接存入所选目录。' : '在所选目录下按作品及季建子目录。'}
+                      ? '直接存入所选目录。'
+                      : manualDestination.mode === 'series'
+                        ? '在当前作品文件夹中按 Season XX 归档，不再新建同名作品目录。'
+                        : '在所选目录下按作品及季建子目录。'}
                     {detail.state === 'done'
                       ? '旧文件不会自动移动，须在下方确认。'
                       : detail.state === 'need_manual'
@@ -807,10 +810,11 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 <div className="space-y-2 rounded-md border p-3 text-xs">
                   <p className="break-all font-medium">准备保存到：/{existingFolder.path.replaceAll(' / ', '/')}</p>
                   <Select value={destinationMode}
-                    onValueChange={(v) => setDestinationMode(v as 'exact' | 'organized')}
+                    onValueChange={(v) => setDestinationMode(v as 'exact' | 'organized' | 'series')}
                     options={[
-                      { value: 'exact', label: '直接存入所选文件夹' },
-                      { value: 'organized', label: '按作品名称和季建立子目录' },
+                      { value: 'exact', label: '直接存入所选文件夹（适合最终 Season 目录）' },
+                      { value: 'series', label: '在已有作品目录内按季归档（只建 Season XX）' },
+                      { value: 'organized', label: '在分类目录下按作品名称及季建立子目录' },
                     ]} />
                   <Button size="sm" disabled={busy || destinationBusy || !existingFolder.driveId}
                     onClick={() => void saveTaskDestination()}>

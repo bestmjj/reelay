@@ -40,7 +40,7 @@ class TaskOpsMixin(ServiceBase):
         the root for ordinary <title>/Season XX organization. The latter two
         are available to corrected Telegram tasks, including whole seasons.
         """
-        if mode not in ("existing", "exact", "organized"):
+        if mode not in ("existing", "exact", "organized", "series"):
             raise ValueError("保存方式无效，请重新选择")
         if mode == "existing":
             if not ctx.raw.extra.get("manual_import") or len(ctx.episode_pairs()) != 1:
@@ -615,8 +615,8 @@ class TaskOpsMixin(ServiceBase):
             raise ConflictError("当前仅支持阿里云盘任务的自选目标文件夹")
         if ctx.state in _BUSY and ctx.state != TaskState.DONE:
             raise ConflictError("任务正在排队、转存或整理，必须先确认当前操作结束，禁止途中改变文件目标")
-        if mode not in ("exact", "organized"):
-            raise ValueError("保存方式只能是直接存入或按片名/季整理")
+        if mode not in ("exact", "organized", "series"):
+            raise ValueError("保存方式应为直接存入、按作品建子目录或在现有作品内按季归档")
         destination = self._verify_existing_episode_folder(ctx, folder_id, drive_id, mode)
         previous = ctx.state
         library = ctx.ns("library")
@@ -689,11 +689,24 @@ class TaskOpsMixin(ServiceBase):
             # A copied season pack which was incorrectly recognized as E18
             # must NEVER be reinterpreted as E18 for every file.
             if self._landed_single_episode(ctx, allow_completed=True):
-                # This is a verified E18 contained in an older full-season
-                # copy. Reuse the strict, narrow E18-only organizer rather
-                # than ever moving the entire pack as one episode.
+                # A copied season with only E18 recognized must not move all
+                # files as E18. If the user chose a SHOW root, find its
+                # already existing Season folder for the narrow E18 flow.
+                season_id = updated["id"]
+                if updated["mode"] == "series":
+                    season = ctx.parsed.season or 1
+                    wanted = f"Season {season:02d}"
+                    with self.pipeline.scope(ctx):
+                        folders = provider.library().iterdir(updated["id"])
+                    match = [x for x in folders
+                             if x.get("is_dir") and x.get("name") == wanted]
+                    if len(match) != 1:
+                        raise ConflictError(
+                            f"旧任务只确认 E18；请先核对 {wanted} 是否存在于所选作品目录，"
+                            "不得将其余整季文件误认作 E18")
+                    season_id = str(match[0]["id"])
                 self.requeue_organize_single_episode(
-                    task_id, folder_id=updated["id"], drive_id=updated["drive_id"])
+                    task_id, folder_id=season_id, drive_id=updated["drive_id"])
                 return self.get_task(task_id)
         else:
             planned = ctx.ns("organize").get("plan") or []

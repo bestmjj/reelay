@@ -12,7 +12,7 @@ class ActionPayload(BaseModel):
     save_dir_alias: str | None = None
     existing_folder_id: str | None = Field(default=None, min_length=1, max_length=128)
     existing_drive_id: str | None = Field(default=None, min_length=1, max_length=128)
-    destination_mode: Literal["existing", "exact", "organized"] = "existing"
+    destination_mode: Literal["existing", "exact", "organized", "series"] = "existing"
     conflict: Literal["skip", "replace"] | None = None  # 重新整理时处理文件冲突
 
 
@@ -40,7 +40,7 @@ class ReplaceShareUrlPayload(BaseModel):
 class TaskDestinationPayload(BaseModel):
     folder_id: str = Field(min_length=1, max_length=128)
     drive_id: str = Field(min_length=1, max_length=128)
-    mode: Literal["exact", "organized"] = "exact"
+    mode: Literal["exact", "organized", "series"] = "exact"
 
 
 class EpisodeSelectionPayload(BaseModel):

@@ -89,7 +89,7 @@ export const taskApi = {
   chooseShareFile: (taskId: string, fileId: string) =>
     post<IShareFolderPreview>(`tasks/${taskId}/share-file`, { file_id: fileId }),
   /** Save an explicitly selected Aliyun target folder; does not move or copy. */
-  selectDestination: (taskId: string, folderId: string, driveId: string, mode: 'exact' | 'organized') =>
+  selectDestination: (taskId: string, folderId: string, driveId: string, mode: 'exact' | 'organized' | 'series') =>
     post<ITaskDetail>(`tasks/${taskId}/destination`, {
       folder_id: folderId, drive_id: driveId, mode,
     }),
