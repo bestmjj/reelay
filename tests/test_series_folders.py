@@ -1,7 +1,6 @@
 """Safe show-folder reuse and Season-only organizing, without cloud writes."""
 from __future__ import annotations
 
-import asyncio
 import unittest
 
 from reelay.core import runtime
