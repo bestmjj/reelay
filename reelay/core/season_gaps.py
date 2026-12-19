@@ -35,8 +35,12 @@ def card(ctx):
     scan = library.get("season_scan")
     result = (ctx.meta.get("organize") or {}).get("gap_result")
     data = {"count": len(ctx.ns("storage")["landed"])}
+    if target.get("mode") == "exact" and target.get("provider") == "aliyun":
+        data.update(folder_id=target["id"], drive_id=target["drive_id"], path=target["path"])
+    if scan:
+        data.update(inaccessible=scan.get("inaccessible"), recoverable=sorted(recoverable(scan)))
     if result:
-        data.update(completed=result["episodes"], skipped=result["skipped"],
+        data.update(rename_failed=result.get("rename_failed"), completed=result["episodes"], skipped=result["skipped"],
                     unavailable=result["unavailable"])
     elif scan and scan.get("live_checked") and scan.get("season") == ctx.parsed.season and target.get("mode") in ("exact", "series"):
         data.update(stage_offline=scan.get("stage_offline"), elsewhere=scan.get("elsewhere"),
@@ -65,7 +69,7 @@ def inventory(ctx, storage):
         raise ValueError("保存目录或资源库已变化，请重新选择")
     fs = storage.library()
     attr = fs.get_attr(cid)
-    if not attr.get("is_dir") or str(attr.get("id")) != cid:
+    if attr.get("trashed") or not attr.get("is_dir") or str(attr.get("id")) != cid:
         raise ValueError("无法确认保存目录")
     rows = list(fs.iterdir(cid))
     if target["mode"] == "series":
@@ -87,7 +91,7 @@ def inventory(ctx, storage):
     present = set()
     for row in rows:
         name = row.get("name") or ""
-        if row.get("is_dir") or not is_video(name):
+        if row.get("trashed") or row.get("is_dir") or not is_video(name):
             continue
         s, ep = episode_of(name)
         if not ep or s not in (None, season) or variety_episode(name):
@@ -113,6 +117,8 @@ def _live_episodes(ctx, storage, files, missing):
         raise ValueError("暂存清单或资源库未核验，不能自动整理")
     drive = storage.library()
     offline = False
+    parent_missing = False
+    inaccessible = set()
     absent = set()
     elsewhere = set()
     try:
@@ -122,6 +128,17 @@ def _live_episodes(ctx, storage, files, missing):
             raise ValueError(f"读取原暂存目录失败：{exc}") from exc
         offline = True
         rows = []
+        # File/get may still return metadata for descendants of a recycled folder.
+        try:
+            parent = drive.get_attr(str(stage))
+        except Exception as parent_error:
+            if not folder_not_found(parent_error):
+                raise ValueError(f"原暂存目录状态无法核验：{parent_error}") from parent_error
+            parent_missing = True
+        else:
+            if str(parent.get("id")) != str(stage) or not parent.get("is_dir"):
+                raise ValueError("原暂存目录身份不匹配")
+            parent_missing = bool(parent.get("trashed"))
     live = {}
     for row in rows:
         if (row.get("id") and not row.get("is_dir") and str(row.get("parent_id")) == str(stage)):
@@ -129,6 +146,11 @@ def _live_episodes(ctx, storage, files, missing):
             if fid in live:
                 raise ValueError("暂存目录返回重复文件 ID，请重新扫描")
             live[fid] = row
+    org = ctx.ns("organize")
+    # A stale point lookup alone is not evidence of a usable file after a failed rename.
+    prior_failure = ("改名失败" in (org.get("error") or "") and "NotFound.File" in org["error"]
+                     or bool((org.get("gap_result") or {}).get("rename_failed"))
+                     or org.get("failed_stage") == str(stage))
     renamed = {str(item["src_id"]): item["target_name"]
                for item in ctx.ns("organize").get("plan") or []}
     available = set()
@@ -158,13 +180,17 @@ def _live_episodes(ctx, storage, files, missing):
             if str(row["parent_id"]) != str(stage):
                 elsewhere.add(ep)
                 continue
+        if row.get("trashed") or parent_missing or (offline and prior_failure):
+            inaccessible.add(ep)
+            continue
         digest = copy.get("sha1") or f.get("sha1")
         if (not f.get("size") or copy.get("size") != f["size"] or row.get("size") != f["size"]
                 or not row.get("name") or row["name"] not in (f["name"], renamed.get(fid))
                 or digest and (row.get("sha1") or "").upper() != digest.upper()):
             raise ValueError(f"第 {ep} 集暂存文件名称、大小或内容已变化，停止整理")
         available.add(ep)
-    return available, offline, sorted(absent - available - elsewhere), sorted(elsewhere)
+    return (available, offline, sorted(absent - available - elsewhere - inaccessible),
+            sorted(elsewhere), sorted(inaccessible - available - elsewhere))
 
 
 def preview(ctx, storage):
@@ -186,10 +212,10 @@ def preview(ctx, storage):
     if only:
         missing.intersection_update(only)
     checked = staged_pack(ctx)
-    offline, absent, elsewhere = False, [], []
+    offline, absent, elsewhere, inaccessible = False, [], [], []
     if checked and missing:
-        available, offline, absent, elsewhere = _live_episodes(ctx, storage, files, missing)
-    return {"stage_offline": offline, "absent": absent, "elsewhere": elsewhere,
+        available, offline, absent, elsewhere, inaccessible = _live_episodes(ctx, storage, files, missing)
+    return {"inaccessible": inaccessible, "stage_offline": offline, "absent": absent, "elsewhere": elsewhere,
             "live_checked": checked, "season": ctx.parsed.season, "present": len(present), "end": end,
             "missing": sorted(missing), "staged": sorted(missing & available),
             "unavailable": sorted(missing - available) if ns.get("landed") else []}
@@ -259,5 +285,9 @@ def verify_recovery(ctx, storage, episodes, target):
                    for k in ("id", "drive_id", "path", "mode"))):
         raise ValueError("原任务或目标季目录已变化，请重新扫描")
     report = preview(ctx, storage)
-    if not episodes or not set(episodes).issubset(report["absent"]):
-        raise ValueError("仅允许补回目标目录缺失且原文件 ID 已找不到的集数，请重新扫描")
+    if not episodes or not set(episodes).issubset(recoverable(report)):
+        raise ValueError("仅允许补回目标目录缺失且原文件或暂存目录已不可用的集数，请重新扫描")
+
+
+def recoverable(scan):
+    return set(scan.get("absent") or []) | set(scan.get("inaccessible") or [])

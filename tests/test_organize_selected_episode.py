@@ -151,6 +151,8 @@ class OnlyE18FromCopiedSeason(WebCase):
             return listing(cid)
 
         def attr(fid):
+            if fid == "stage-dir":
+                return dict(id=fid, is_dir=True, parent_id="root")
             if fid == "landed-18":
                 raise AliyunAPIError(404, "NotFound.File")
             return lookup(fid)
@@ -176,6 +178,69 @@ class OnlyE18FromCopiedSeason(WebCase):
         self.assertEqual(parent.ns("storage"), self.ctx.ns("storage"))
         self.assertEqual(parent.state, TaskState.NEED_MANUAL)
         self.assertFalse(self.drive.writes)
+
+    def test_recover_seven_after_rename_404(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        store, pipeline = self.app.state.store, self.app.state.pipeline
+        c = self.ctx
+        c.parsed.title, c.parsed.year, c.parsed.season = "诛仙", 2022, 4
+        expected = [17, 21, 22, 23, 24, 25, 26]
+        c.parsed.episodes = expected
+        source = [dict(id=f"src-{i}", name=f"{i:02} 4K.mp4", size=100000+i,
+                       share_folder_id="version", share_path="Z诛仙 最终季（2026）", share_ancestor_ids=["version"],
+                       is_dir=False, season=4, episode=i) for i in range(1, 27) if i != 20]
+        landed = [dict(f, id="old-"+f["id"], parent_id="stage-dir") for f in source]
+        c.ns("storage")["manifest"].update(files=source, season=4, episodes=[f["episode"] for f in source])
+        c.ns("storage")["landed"] = c.result["landed"] = landed
+        c.ns("organize")["error"] = "第 17 集改名失败，阿里云盘返回 NotFound.File（HTTP 404）"
+        c.meta.pop("library")
+        store.save_task(c)
+        self.drive.items = {x["id"]: dict(x) for x in landed}
+        for i in range(1, 21):
+            if i != 17:
+                self.drive.items[str(i)] = dict(id=str(i), name=f"S04E{i:02}.mp4", size=1234,
+                                                parent_id="season-dir", is_dir=False)
+        self.drive.items["stage-dir"] = dict(id="stage-dir", is_dir=True, name=".reelay-old", parent_id="root")
+        self.drive.items["season-dir"] = dict(id="season-dir", is_dir=True, name="Season 04", parent_id="show")
+        listing = self.drive.iterdir
+
+        def folders(cid):
+            if cid == "stage-dir":
+                raise AliyunAPIError(404, "NotFound.ParentFileId")
+            return listing(cid)
+
+        self.drive.iterdir = folders
+        provider = pipeline.reg.get_provider("storage", "aliyun")
+        provider.dir_path.side_effect = lambda cid: "/诛仙 (2022)/Season 04"
+        self.assertEqual(self.select_target().status_code, 200)
+        res = self.client.post(self.url + "/force-missing-range", json={"episodes": expected})
+        self.assertEqual(res.status_code, 200, res.text[:250])
+        draft = store.get_task(res.json()["task_id"])
+        draft.ns("share_selection").update(folder_id="version", provider="aliyun",
+                                           share_code=draft.parsed.share_code)
+        store.save_task(draft)
+        result = self.client.post(f"/api/tasks/{draft.task_id}/approve", json={})
+        self.assertEqual(result.status_code, 200, result.text[:250])
+        queued = store.get_task(draft.task_id)
+        received = []
+
+        async def save(task):
+            entries = task.ns("storage")["manifest"]["files"]
+            received.extend(f["episode"] for f in entries)
+            rows = [dict(f, id="new-"+f["id"], parent_id="new-stage") for f in entries]
+            self.drive.items.update({f["id"]: f for f in rows})
+            return dict(landed=rows, storage_verified=True, verified=True)
+
+        with patch.object(provider, "ready", return_value=True), patch.object(
+                provider, "_share_files", return_value=source), patch.object(
+                provider, "_stage", side_effect=lambda task, selection: dict(
+                    selection, staging_cid="new-stage", drive_id="drive-resource")), patch.object(
+                provider, "save", new_callable=AsyncMock, side_effect=save):
+            asyncio.run(pipeline.execute_save(queued))
+        self.assertEqual(received, expected, queued.trail)
+        self.assertEqual(queued.state, TaskState.DONE, queued.trail)
+        self.assertEqual(len(self.drive.iterdir("season-dir")), 26)
+        self.assertTrue(all(self.drive.items[f"new-src-{i}"]["parent_id"] == "season-dir" for i in expected))
 
     def queue_e18(self):
         response = self.client.post(self.url + "/organize-single-episode", json={

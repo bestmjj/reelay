@@ -228,7 +228,7 @@ export default function InboxPage() {
                 if (next.has(item.task_id)) next.delete(item.task_id); else next.add(item.task_id);
                 return next;
               })}
-              onOpen={() => setOpenId(item.task_id)}
+              onOpen={(id) => setOpenId(id ?? item.task_id)}
               onScanned={reload}
               onAct={(action, options) => void act(item, action, options)}
               onSubscribe={() => void subscribe(item)}

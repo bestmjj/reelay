@@ -73,13 +73,13 @@ interface TaskDetailSheetProps {
 
 interface TaskMeta {
   confidence?: { score?: number; caps?: string[] };
-  organize?: { gap_result?: { episodes: number[]; skipped: number; unavailable: number[] };
+  organize?: { gap_result?: { rename_failed?: number[]; episodes: number[]; skipped: number; unavailable: number[] };
     plan?: Array<{ target_dir: string; target_name: string }>;
     error?: string; pending_conflict?: IOrganizeConflict;
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
-  library?: { season_scan?: { stage_offline?: boolean; absent?: number[]; elsewhere?: number[]; live_checked?: boolean; season: number; present: number; end: number;
+  library?: { season_scan?: { inaccessible?: number[]; stage_offline?: boolean; absent?: number[]; elsewhere?: number[]; live_checked?: boolean; season: number; present: number; end: number;
     missing: number[]; staged: number[]; unavailable: number[] };
     manual_destination?: { id: string; drive_id: string; path: string;
     mode: 'exact' | 'organized' | 'series'; provider: string } };
@@ -453,7 +453,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const forceMissingRange = async () => {
     if (!detail) return;
     const current = detail.context.parsed?.episodes ?? [];
-    const lost = scan?.absent;
+    const lost = [...(scan?.absent ?? []), ...(scan?.inaccessible ?? [])].sort((a, b) => a - b);
     const defaultValue = lost?.length ? lost.join(',') : current.length === 1 && current[0] > 1 && current[0] <= 101
       ? `1-${current[0] - 1}` : '';
     const answer = window.prompt(
@@ -852,8 +852,9 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               ) : null}
               {batch ? (
                 <p role="status" className="text-sm text-primary">
-                  已整理第 {batch.episodes.join('、')} 集。其余 {batch.skipped} 个文件未移动。
-                  {batch.skipped > 0 ? '已保留其余文件，核对后可忽略任务，无需再次转存。' : ''}
+                  {batch.episodes.length ? `已整理第 ${batch.episodes.join('、')} 集。` : '本次未整理成功任何集。'}
+                  {batch.rename_failed?.length ? `第 ${batch.rename_failed.join('、')} 集改名返回 404，未移动，请复查原季目录。` : ''}
+                  {batch.skipped > 0 ? '本次跳过 ' + batch.skipped + ' 个文件。' : ''}
                   {batch.unavailable.length ? `暂存中未找到第 ${batch.unavailable.join('、')} 集。` : ''}
                 </p>
               ) : null}
@@ -864,6 +865,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                   {useStaged && !scan.live_checked ? <p>请重新选择季目录并扫描缺集，核验实际暂存文件。</p> : useStaged ? <>
                     {scan.stage_offline ? <p>原暂存目录无法列出（404），已逐集查询原文件 ID。</p> : null}
                     {scan.elsewhere?.length ? <p>其他位置已有第 {scan.elsewhere.join('、')} 集，跳过。</p> : null}
+                    {scan.inaccessible?.length ? <p>第 {scan.inaccessible.join('、')} 集原暂存目录或文件不可用，请先核对回收站。</p> : null}
                     {scan.absent?.length ? <p>第 {scan.absent.join('、')} 集原文件 ID 已找不到。请先核对回收站，确认需要时再批量补回。</p> : null}
                     <p>扫描时已核验可补 {scan.staged.join('、') || '无'}</p>
                     <p>暂存未找到 {scan.unavailable.join('、') || '无'}</p>

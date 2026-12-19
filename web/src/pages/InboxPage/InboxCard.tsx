@@ -59,7 +59,7 @@ interface InboxCardProps {
   selected: boolean;
   busy: boolean;
   onToggle: () => void;
-  onOpen: () => void;
+  onOpen: (id?: string) => void;
   onScanned: () => void;
   onAct: (action: PostedAction, options?: { dir?: string; conflict?: ConflictChoice }) => void;
   onSubscribe: () => void;
@@ -74,7 +74,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
   const [scanning, setScanning] = useState(false);
   const busy = posting || scanning;
   const gap = manual && can('reorganize') ? item.season_gap : null;
-  const scan = async (folder: PickedDir) => {
+  const scan = async (folder: Pick<PickedDir, "driveId" | "id">) => {
     if (!folder.driveId || folder.id === '0') {
       toast.error('请进入已有的季目录后再选择');
       return;
@@ -89,6 +89,22 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
       setScanning(false);
     }
   };
+  const recover = async () => {
+    const episodes = gap?.recoverable;
+    if (!episodes?.length || !window.confirm(
+      '确认创建第 ' + episodes.join('、') + ' 集的补回草稿？请先核对回收站和原暂存文件。审批后才从分享转存，目标目录已有集将跳过。'
+    )) return;
+    setScanning(true);
+    try {
+      const draft = await taskApi.forceMissingRange(item.task_id, episodes);
+      onScanned();
+      onOpen(draft.task_id);
+    } catch (err) {
+      toast.error(errorMessage(err, '创建补集草稿失败'));
+    } finally {
+      setScanning(false);
+    }
+  };
   const autoTarget = item.auto_path ?? item.auto_dir ?? '按分类';
   const autoAlias = item.auto_dir?.split('/')[0] ?? '';  // 不改目录时自动用的保存目录
   const share = shareBadge(item.share);
@@ -99,12 +115,12 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
       'group relative flex gap-4 rounded-xl border border-card-border bg-card p-4 shadow-xs transition-shadow hover:shadow-md',
       selected && 'border-primary/50 ring-1 ring-primary/30',
     )}>
-      <button type="button" onClick={onOpen} className="w-14 shrink-0 self-start sm:w-[84px]" aria-label={`查看 ${item.title ?? '任务'} 详情`}>
+      <button type="button" onClick={() => onOpen()} className="w-14 shrink-0 self-start sm:w-[84px]" aria-label={`查看 ${item.title ?? '任务'} 详情`}>
         <MediaCover title={item.title} posterPath={item.poster_path} mediaType={item.media_type} quality="w185" />
       </button>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-start gap-2">
-          <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
+          <button type="button" onClick={() => onOpen()} className="min-w-0 flex-1 text-left">
             <h3 className="truncate text-[15px] font-semibold leading-6 hover:text-primary">
               {item.title || '尚未识别片名'}
               {item.year ? <span className="ml-1.5 text-sm font-normal text-muted-foreground">{item.year}</span> : null}
@@ -149,18 +165,21 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
         {gap ? (
           <div role="status" className="mt-2 space-y-1 break-all rounded-lg bg-muted/50 p-3 text-xs leading-5">
             {gap.completed ? (
-              <p>已整理第 {gap.completed.join('、')} 集，本次跳过 {gap.skipped} 个文件。核对后可忽略任务。</p>
+              gap.completed.length ? <p>已整理第 {gap.completed.join('、')} 集，本次跳过 {gap.skipped} 个文件。</p>
+                : <p>本次未整理成功任何集。</p>
             ) : <>
-              <p>转存记录共 {gap.count} 个文件。只整理缺集，不重复转存。</p>
+              <p>历史暂存记录共 {gap.count} 个文件，尚未确认缺集已入库。</p>
               {gap.path ? <>
                 <p>目标目录 {gap.path}</p>
-                <p>扫描时已核验可补 {gap.staged?.join('、') || '无'}</p>
+                {gap.staged ? <p>暂存可整理 {gap.staged.join('、') || '无'}</p> : null}
               </> : <p>请选择《{item.title}》已有的 Season {String(item.season).padStart(2, '0')} 目录。</p>}
             </>}
+            {gap.rename_failed?.length ? <p className="text-destructive">第 {gap.rename_failed.join('、')} 集改名返回 404，未移动。请复查原季目录。</p> : null}
+            {gap.inaccessible?.length ? <p>第 {gap.inaccessible.join('、')} 集原暂存文件或目录不可用，请先核对回收站。</p> : null}
             {gap.stage_offline ? <p>原暂存目录无法列出（404），已按原文件 ID 逐集核查。</p> : null}
             {gap.elsewhere?.length ? <p>第 {gap.elsewhere.join('、')} 集已在其他位置，未移动或重转。</p> : null}
-            {can('force_missing_range') ? <p>如需从分享补回找不到的文件，点「详情」→「批量补回缺集」。</p> : null}
-            {gap.unavailable?.length ? <p>暂存未找到第 {gap.unavailable.join('、')} 集</p> : null}
+
+            {gap.unavailable?.length ? <p>暂存无法整理第 {gap.unavailable.join('、')} 集</p> : null}
             {item.organize_error && !gap.completed && !item.organize_error.includes('不在已识别集数中')
               ? <p className="text-destructive">{item.organize_error}</p> : null}
           </div>
@@ -186,7 +205,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
         )}
 
         <div className={cn('mt-auto flex items-center justify-end gap-2 pt-3', manual && 'flex-wrap')}>
-          {manual ? <Button size="sm" variant="ghost" onClick={onOpen}>详情</Button> : null}
+          {manual ? <Button size="sm" variant="ghost" onClick={() => onOpen()}>详情</Button> : null}
           {can('approve') && dirs.length > 1 ? (
             <Select value={dir} onValueChange={setDir} aria-label="保存目录" className="mr-auto min-w-0 max-w-56 flex-1"
               title={dir && dir !== autoAlias ? `直接存入「${dirPaths[dir] ?? dir}」，不套用分类子目录`
@@ -223,6 +242,13 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setPicking(true)}>
                 <FolderTree />{scanning ? '扫描中…' : '选择季目录并扫描缺集'}
               </Button>
+              {gap.folder_id && gap.drive_id ? (
+                <Button size="sm" variant="outline" disabled={busy}
+                  onClick={() => void scan({ id: gap.folder_id!, driveId: gap.drive_id! })}>复查原季目录</Button>
+              ) : null}
+              {can('force_missing_range') && gap.recoverable?.length ? (
+                <Button size="sm" disabled={busy} onClick={() => void recover()}>从分享补回缺集（{gap.recoverable.length} 集）</Button>
+              ) : null}
               {gap.staged?.length ? (
                 <Button size="sm" disabled={busy} onClick={() => onAct('reorganize')}>
                   <Check />只整理缺集（{gap.staged.length} 集）

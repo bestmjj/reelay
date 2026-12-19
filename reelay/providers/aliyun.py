@@ -47,6 +47,7 @@ def _item(data: dict) -> dict:
     return {"id": str(data["file_id"]), "name": str(name),
             "parent_id": str(data.get("parent_file_id") or "root"),
             "is_dir": data.get("type") == "folder",
+            "trashed": data.get("trashed") in (True, "true", 1),
             "size": data.get("size"), "sha1": digest if algorithm == "sha1" else None}
 
 
@@ -244,7 +245,7 @@ class AliyunClient:
 
     def rename(self, file_id: str | int, name: str) -> None:
         self.post("/v3/file/update", {"drive_id": self.drive_id, "file_id": _id(file_id),
-                                     "name": name}, read=False)
+                                     "name": name, "check_name_mode": "refuse"}, read=False)
 
     def move(self, file_id: str | int, parent: str | int) -> None:
         self.post("/v2/file/move", {"drive_id": self.drive_id, "file_id": _id(file_id),
@@ -322,6 +323,8 @@ class AliyunStorage(ShareStorage):
         current = _id(cid)
         for _ in range(32):
             item = self.client.attr(current)
+            if item.get("trashed"):
+                raise ValueError("目录已在回收站")
             parts.append(item["name"])
             current = item["parent_id"]
             if current == "root":

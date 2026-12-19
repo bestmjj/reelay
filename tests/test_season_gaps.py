@@ -26,6 +26,7 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
         c.result = {"storage_verified": True, "verified": True}
         rows = self.rows = {f["id"]: dict(f) for f in landed}
         rows["season"] = dict(id="season", is_dir=True, name="Season 04", parent_id="show")
+        rows["stage"] = dict(id="stage", name=".reelay-test", is_dir=True, parent_id="root")
         rows["show"] = dict(id="show", is_dir=True, name="诛仙 (2022)", parent_id="root")
         for ep in range(1, 21):
             if ep != 17:
@@ -221,3 +222,59 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scan["absent"], [])
         org = await self.organize_gaps()
         self.assertEqual(org["gap_result"]["episodes"], [21, 23, 24, 25, 26])
+
+    async def test_rename_404_does_not_block_other_episodes(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        rename = self.drive.rename.side_effect
+        def fail_one(fid, name):
+            if fid == "copy-21":
+                raise AliyunAPIError(404, "NotFound.File")
+            rename(fid, name)
+        self.drive.rename.side_effect = fail_one
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["rename_failed"], [21])
+        self.assertEqual(org["gap_result"]["episodes"], [22, 23, 24, 25, 26])
+        self.assertEqual(self.drive.move.call_count, 5)
+        self.assertEqual(self.rows["copy-21"]["parent_id"], "stage")
+        self.assertFalse(self.ctx.result["verified"])
+        self.assertEqual(season_gaps.card(self.ctx)["completed"], list(range(22, 27)))
+
+    async def test_rename_404_after_success_reconciles_once(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        rename = self.drive.rename.side_effect
+        def lost_response(fid, name):
+            rename(fid, name)
+            raise AliyunAPIError(404, "NotFound.File")
+        self.drive.rename.side_effect = lost_response
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["episodes"], list(range(21, 27)))
+        self.assertEqual(self.drive.rename.call_count, 6)
+        self.assertEqual(self.drive.move.call_count, 6)
+
+    def test_offline_parent_and_failed_rename_allow_only_manual_recovery(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        listing = self.drive.iterdir.side_effect
+        def folders(cid):
+            if cid == "stage":
+                raise AliyunAPIError(404, "NotFound.ParentFileId")
+            return listing(cid)
+        self.drive.iterdir.side_effect = folders
+        self.ctx.ns("organize")["error"] = "第 21 集改名失败，阿里云盘返回 NotFound.File（HTTP 404）"
+        self.choose()
+        card = season_gaps.card(self.ctx)
+        self.assertEqual(card["staged"], [])
+        self.assertEqual(card["recoverable"], list(range(21, 27)))
+        target = self.ctx.ns("library")["manual_destination"]
+        season_gaps.verify_recovery(self.ctx, self.storage, [21, 22], target)
+        self.drive.iterdir.side_effect = listing
+        with self.assertRaises(ValueError):
+            season_gaps.verify_recovery(self.ctx, self.storage, [21, 22], target)
+        self.drive.rename.assert_not_called()
+        self.storage.save.assert_not_called()
+
+    def test_recycled_file_is_never_organized(self):
+        self.rows["copy-21"]["trashed"] = True
+        self.choose()
+        card = season_gaps.card(self.ctx)
+        self.assertEqual(card["inaccessible"], [21])
+        self.assertNotIn(21, card["staged"])

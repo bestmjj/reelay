@@ -437,8 +437,8 @@ class TaskOpsMixin(ServiceBase):
         requested = sorted(episodes)
         if recovering:
             target = ctx.ns("library")["manual_destination"]
-            if not set(requested).issubset(ctx.ns("library")["season_scan"]["absent"]):
-                raise ConflictError("只能申请扫描确认找不到原文件的集数")
+            if not set(requested).issubset(season_gaps.recoverable(ctx.ns("library")["season_scan"])):
+                raise ConflictError("只能申请扫描确认原文件或暂存目录不可用的集数")
             try:
                 with self.pipeline.scope(ctx):
                     season_gaps.verify_recovery(ctx, self.pipeline.reg.get_provider("storage", "aliyun"),
@@ -653,7 +653,12 @@ class TaskOpsMixin(ServiceBase):
             provider_obj = self.pipeline.reg.get_provider("storage", "aliyun")
             try:
                 with self.pipeline.scope(ctx):
+                    org = ctx.ns("organize")
+                    if ("改名失败" in (org.get("error") or "") and "NotFound.File" in org["error"]):
+                        org["failed_stage"] = str((storage.get("manifest") or {}).get("staging_cid"))
                     library["season_scan"] = season_gaps.preview(ctx, provider_obj)
+                    if not library["season_scan"].get("stage_offline"):
+                        org.pop("failed_stage", None)
                     if (library["season_scan"].get("live_checked")
                             and "NotFound." in (ctx.ns("organize").get("error") or "")):
                         ctx.ns("organize").pop("error", None)
@@ -874,7 +879,7 @@ class TaskOpsMixin(ServiceBase):
         if (state == TaskState.NEED_MANUAL and season_gaps.staged_pack(ctx)
                 and ctx.parsed.share_code and (ctx.parsed.raw_fields or {}).get("share_provider") == "aliyun"
                 and (ctx.ns("library").get("manual_destination") or {}).get("mode") == "exact"
-                and (ctx.ns("library").get("season_scan") or {}).get("absent")
+                and season_gaps.recoverable(ctx.ns("library").get("season_scan") or {})
                 and not (self.store.disputed_transfer(ctx.task_id) or {}).get("active")):
             out.append("force_missing_range")
         eligible_all = (

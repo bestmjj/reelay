@@ -520,7 +520,15 @@ class Organizer(_MediaLibrary):
             selected = organize.pop("single_episode", None)
             batch = organize.pop("gap_batch", None)
             if batch and not selected:
-                skipped = len(ctx.ns("storage")["landed"]) - len(plan)
+                failed = set(batch.pop("rename_failed", []))
+                if failed:
+                    organize["failed_stage"] = batch["stage"]
+                    batch["rename_failed"] = sorted(failed)
+                    batch["episodes"] = sorted(set(batch["episodes"]) - failed)
+                    batch["ids"] = [str(item["src_id"]) for item in plan
+                                    if _episode_of(item["src_name"])[1] not in failed]
+                    ctx.log(f"第 {sorted(failed)} 集改名返回 404，已跳过，未移动或重转")
+                skipped = len(ctx.ns("storage")["landed"]) - len(batch["ids"])
                 organize["gap_result"] = {**batch, "skipped": skipped}
                 ctx.log(f"已按原文件 ID 整理第 {batch['episodes']} 集，跳过 {skipped} 个文件")
                 organize["applied"] = not skipped
@@ -699,7 +707,7 @@ class Organizer(_MediaLibrary):
                 if len(matches) != 1:
                     raise ValueError(f"第 {ep} 集在{label}目录中未找到原文件 ID（404），请重新扫描") from exc
                 row = matches[0]
-            if (str(row.get("id")) != fid or row.get("is_dir")
+            if (str(row.get("id")) != fid or row.get("is_dir") or row.get("trashed")
                     or str(row.get("parent_id")) != str(parent)
                     or row.get("name") not in (item["src_name"], item["target_name"])
                     or row.get("size") != item["size"]
@@ -792,7 +800,26 @@ class Organizer(_MediaLibrary):
             if current["name"] != target_name:
                 if batch:
                     organize["gap_step"] = f"第 {ep} 集改名"
-                drive.rename(source_id, target_name)
+                try:
+                    drive.rename(source_id, target_name)
+                except Exception as exc:
+                    from reelay.core.season_gaps import file_not_found
+                    if not batch or not file_not_found(exc):
+                        raise
+                    # Never repeat an uncertain write. Only move after exact read-back.
+                    try:
+                        checked = read_file(item, batch["stage"])
+                    except ValueError:
+                        checked = None
+                    except Exception as check_error:
+                        from reelay.core.season_gaps import folder_not_found
+                        if not folder_not_found(check_error):
+                            raise
+                        checked = None
+                    if not checked or checked["name"] != target_name:
+                        batch.setdefault("rename_failed", []).append(ep)
+                        continue
+                    current = checked
             if current["parent_id"] != target_cid:
                 if batch:
                     organize["gap_step"] = f"第 {ep} 集移动到目标目录"
