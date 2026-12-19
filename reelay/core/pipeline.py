@@ -42,7 +42,7 @@ from .media import pairs_label, summarize_pairs
 from .parse_rules import prefilter_reason
 from .validation import validate_resource
 from .contracts import ParsedResource
-from . import confidence, existing_media, ignored, messages, repair, runtime, series_folders, subscriptions, works
+from . import confidence, existing_media, ignored, messages, repair, runtime, season_gaps, series_folders, subscriptions, works
 
 log = logging.getLogger("reelay.pipeline")
 
@@ -846,6 +846,8 @@ class Pipeline:
             # and cannot be blocked by 100 unrelated historical scan entries.
             if ctx.decision == Decision.SAVE and not repair_info:
                 progress_scope = subscriptions.scope_latest_progress(ctx, self.store.subscriptions())
+                if progress_scope == "scoped":
+                    ctx.ns("subscription_progress")["latest"] = ctx.parsed.episodes[0]
                 if progress_scope == "below_floor":
                     await self._fail(ctx, "当前更新早于订阅起始集号，禁止自动补收历史合集",
                                      retry_from=TaskState.QUEUED, auto_retry=False)
@@ -1034,6 +1036,16 @@ class Pipeline:
                                          path=preference.get("path"),
                                          share_code=ctx.parsed.share_code, provider=provider_name)
                         ctx.log(f"此分享沿用上次选择的版本「{preference.get('path') or '已选择文件夹'}」")
+                if provider_name == "aliyun" and season_gaps.enabled(ctx):
+                    try:
+                        with self.scope(ctx):
+                            present = await asyncio.to_thread(season_gaps.inventory, ctx, storage)
+                    except Exception as exc:
+                        raise NeedsManual(f"无法核验所选季目录：{exc}") from exc
+                    known = {tuple(pair) for pair in ns["stored_episodes"]}
+                    known.update((ctx.parsed.season, ep) for ep in present)
+                    ns["stored_episodes"] = [list(pair) for pair in sorted(known)]
+                    ctx.log(f"所选目录已存在 {len(present)} 集，按实际分享文件只补缺集")
                 with self.scope(ctx):
                     manifest = await storage.prepare(ctx)
                 if forced_all:
@@ -1141,6 +1153,15 @@ class Pipeline:
 
         auto_recheck = ns.pop("auto_recheck_run", False)  # 这一轮是 Worker 的后台自动复查
         sending = ns["phase"] == "ready"
+        if sending and provider_name == "aliyun" and season_gaps.enabled(ctx):
+            try:
+                with self.scope(ctx):
+                    present = await asyncio.to_thread(season_gaps.inventory, ctx, storage)
+                season_gaps.check_copy(ctx, present)
+            except Exception as exc:
+                await self._fail(ctx, f"复制前目录核验未通过，未发送复制请求：{exc}",
+                                 retry_from=TaskState.QUEUED, auto_retry=False)
+                return
         if sending and repair_info:
             try:
                 await self._recheck_repair(ctx, storage)

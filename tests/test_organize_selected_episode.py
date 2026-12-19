@@ -480,6 +480,70 @@ class OnlyE18FromCopiedSeason(WebCase):
                                  TaskState.NEED_MANUAL)
         self.app.state.store.save_task(original)
 
+    def test_approval_pipeline_filters_before_aliyun_copy(self):
+        store = self.app.state.store
+        ctx = store.get_task(self.ctx.task_id)
+        ctx.state, ctx.decision = TaskState.PENDING_APPROVAL, Decision.ASK
+        ctx.parsed.episodes = [17, 18]
+        ctx.meta.pop("storage")
+        ctx.meta.pop("organize")
+        ctx.result = None
+        store.save_task(ctx)
+        self.assertEqual(self.select_target().status_code, 200)
+        self.assertEqual(self.client.post(self.url + "/approve", json={}).status_code, 200)
+        queued = store.get_task(ctx.task_id)
+        pipeline = self.app.state.pipeline
+        provider = pipeline.reg.get_provider("storage", "aliyun")
+        files = [dict(id=str(i), name=f"S01E{i:02}.mp4", size=1234, is_dir=False)
+                 for i in (15, 16, 17, 18)]
+        received = []
+        async def copy(task):
+            entries = task.ns("storage")["manifest"]["files"]
+            received.extend(f["episode"] for f in entries)
+            rows = [dict(f, id="new-" + f["id"], parent_id="stage-dir") for f in entries]
+            self.drive.items.update({f["id"]: f for f in rows})
+            return dict(landed=rows, storage_verified=True, verified=True)
+        with patch.object(provider, "ready", return_value=True), patch.object(
+                provider, "_share_files", return_value=files), patch.object(
+                provider, "_stage", side_effect=lambda task, selection: dict(
+                    selection, staging_cid="stage-dir", drive_id="drive-resource")), patch.object(
+                provider, "save", new_callable=AsyncMock, side_effect=copy):
+            asyncio.run(pipeline.execute_save(queued))
+        self.assertEqual(received, [15, 16, 18], queued.trail)
+        self.assertEqual(queued.state, TaskState.DONE, queued.trail)
+        self.assertEqual(self.drive.deleted, [])
+
+    def test_batch_destination_api_uses_only_missing_staged_ids(self):
+        store = self.app.state.store
+        ctx = store.get_task(self.ctx.task_id)
+        ctx.parsed.episodes = [16, 17, 18]
+        ctx.ns("storage")["identity"] = dict(
+            provider="aliyun", cid="season-dir", share_code=ctx.parsed.share_code,
+            title=ctx.parsed.title, season=1, episodes=list(range(1, 19)))
+        store.save_task(ctx)
+        for ep in range(1, 16):
+            self.drive.items[f"old-{ep}"] = dict(
+                id=f"old-{ep}", name=f"李熊猫.S01E{ep:02}.mp4",
+                parent_id="season-dir", size=123, is_dir=False)
+        saved = self.select_target()
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["context"]["meta"]["library"]["season_scan"]["staged"], [16, 18])
+        applied = self.client.post(self.url + "/apply-destination")
+        self.assertEqual(applied.status_code, 200, applied.text)
+        queued = store.get_task(ctx.task_id)
+        pipeline = self.app.state.pipeline
+        provider = pipeline.reg.get_provider("storage", "aliyun")
+        with patch.object(provider, "save", new_callable=AsyncMock) as copy:
+            asyncio.run(pipeline.execute_save(queued))
+            copy.assert_not_called()
+        result = store.get_task(ctx.task_id)
+        self.assertEqual(result.state, TaskState.NEED_MANUAL)
+        self.assertEqual(result.ns("organize")["gap_result"]["episodes"], [16, 18])
+        self.assertEqual({row[1] for row in self.drive.writes}, {"landed-16", "landed-18"})
+        self.assertEqual(len(self.drive.iterdir("stage-dir")), 16)
+        self.assertEqual(self.drive.deleted, [])
+        self.assertEqual(self.client.post(self.url + "/apply-destination").status_code, 409)
+
     def test_post_organize_flow_does_not_call_storage_save(self):
         queued = self.queue_e18()
         provider = self.app.state.pipeline.reg.get_provider("storage", "aliyun")

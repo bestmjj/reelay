@@ -429,7 +429,15 @@ class Organizer(_MediaLibrary):
         manifest = ctx.ns("storage").get("manifest") or {}
         mapping = {f["name"]: (f.get("season"), f["episode"]) for f in manifest.get("files", [])
                    if f.get("name") and type(f.get("episode")) is int}
-        ns["plan"] = build_plan(ctx.parsed, landed, relative_category, mapping)
+        batch = ns.get("gap_batch")
+        parsed = ctx.parsed
+        if batch and not selected:
+            from dataclasses import replace
+            landed = [f for f in landed if str(f["id"]) in batch["ids"]]
+            if len(landed) != len(batch["ids"]):
+                raise ValueError("本次缺集文件清单已变化，请重新扫描")
+            parsed = replace(parsed, episodes=batch["episodes"])
+        ns["plan"] = build_plan(parsed, landed, relative_category, mapping)
         repair_info = ctx.ns("task").get("repair") or {}
         if repair_info:
             # Use the exact original verified destination path/name, even if
@@ -509,7 +517,15 @@ class Organizer(_MediaLibrary):
             self._cleanup(ctx, drive)
             organize = ctx.ns("organize")
             selected = organize.pop("single_episode", None)
-            if selected:
+            batch = organize.pop("gap_batch", None)
+            if batch and not selected:
+                skipped = len(ctx.ns("storage")["landed"]) - len(plan)
+                organize["gap_result"] = {**batch, "skipped": skipped}
+                ctx.log(f"已按原文件 ID 整理第 {batch['episodes']} 集，跳过 {skipped} 个文件")
+                organize["applied"] = not skipped
+                if skipped:
+                    ctx.result["verified"] = False
+            elif selected:
                 remaining = len(ctx.ns("storage").get("landed") or []) - 1
                 # _apply_sync read-back only proves the file is in the target
                 # directory selected for THIS pass. Persist that identity so
@@ -657,6 +673,14 @@ class Organizer(_MediaLibrary):
             return pid
 
         organize = ctx.ns("organize")
+        batch = organize.get("gap_batch")
+        if batch:
+            for item in plan:
+                row = drive.get_attr(_fid(item["src_id"]))
+                if (str(row.get("id")) != str(item["src_id"])
+                        or str(row.get("parent_id")) != batch["stage"]
+                        or row.get("name") != item["src_name"] or row.get("size") != item["size"]):
+                    raise ValueError("暂存文件位置、名称或大小已变化，请重新扫描")
         organize.setdefault("conflicts", [])  # 每处冲突怎么处理的（见 _record_conflict），媒体库据此排除被替换的文件
         # 人工在冲突时选的处理（删除转存文件 / 覆盖保存）优先于配置的策略，整理成功后清除
         strategy = organize.get("resolve") or runtime.get("plugins.organizer.conflict", "manual")
@@ -668,6 +692,8 @@ class Organizer(_MediaLibrary):
             # allows it. Coexisting editions get a safe suffix.
             strategy = "suffix"
         no_delete = runtime.get("plugins.organizer.no_delete", True)
+        if batch:
+            no_delete = True
         if no_delete and strategy in ("skip", "upgrade", "replace"):
             # Old configurations may still request destructive strategies.
             # Force safe review instead of silently deleting either copy.
@@ -696,12 +722,19 @@ class Organizer(_MediaLibrary):
             if item.get("sha1") and (current.get("sha1") or '').upper() != item["sha1"].upper():
                 raise ValueError("落地文件内容已变化，停止整理")
             target_name = item["target_name"]
-            others = [x for x in drive.iterdir(target_cid)
+            contents = list(drive.iterdir(target_cid))
+            others = [x for x in contents
                       if x["name"] == target_name and x["id"] != source_id
                       or x["id"] not in ours and _same_slot(x, target_name, title, is_tv)]
             candidate = {"rank": resolution_rank(item.get("src_name")) or new_rank,
                          "release": release.fill(p.release, release.from_text(item.get("src_name"))),
                          "size": current.get("size") or 0}
+            if batch:
+                _, ep = _episode_of(item["src_name"])
+                if others or any(_episode_of(row["name"])[1] == ep
+                                 for row in contents
+                                 if not row.get("is_dir") and is_video(row["name"])):
+                    raise ValueError(f"目标已出现第 {ep} 集，停止移动，请重新扫描")
             if others:
                 others.sort(key=lambda x: x.get("name") != target_name)  # 同名的先处理：覆盖后目标名要空出来
                 existing = others[0]

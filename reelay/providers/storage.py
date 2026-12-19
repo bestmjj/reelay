@@ -670,15 +670,22 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
     def _select(ctx: PipelineContext, listing: list[dict], hints: dict | None = None) -> dict:
         only = ctx.ns('share_selection').get('only_episodes') or []
         full_copy = bool(ctx.ns('task').get('force_copy_all'))
+        from ..core import season_gaps
+        auto = (season_gaps.enabled(ctx) and not only and not ctx.ns('share_selection').get('file_id')
+                and not ctx.raw.extra.get('manual_import') and not ctx.raw.extra.get('manual_review')
+                and not ctx.meta.get('subscription_progress', {}).get('latest'))
+        latest = None if only or full_copy else _announced_latest(ctx)
+        if auto and [ctx.parsed.season, latest] in (ctx.ns('storage').get('stored_episodes') or []):
+            latest = None
         return _select_video_items(listing, ctx.parsed,
                                    stored=[] if full_copy else ctx.ns('storage').get('stored_episodes') or [],
-                                   scope='share' if full_copy else (
+                                   scope='share' if full_copy or auto else (
                                        'message' if only else ctx.source_rule.get('episodes_from', 'share')),
                                    only_episodes=only, hints=hints,
                                    stored_variety_parts=ctx.ns('storage').get('stored_variety_parts') or [],
                                    share_folder_id=ctx.ns('share_selection').get('folder_id'),
                                    share_folder_path=ctx.ns('share_selection').get('path'),
-                                   required_latest=None if only or full_copy else _announced_latest(ctx),
+                                   required_latest=latest,
                                    blocked_episodes=ctx.ns('storage').get('blocked_episodes') or [],
                                    share_file_id=ctx.ns('share_selection').get('file_id'),
                                    share_file_name=ctx.ns('share_selection').get('file_name'),

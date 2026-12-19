@@ -12,7 +12,7 @@ from dataclasses import asdict, replace
 from typing import Any
 
 
-from .. import messages, repair, source_audit, subscriptions
+from .. import messages, repair, season_gaps, source_audit, subscriptions
 from ..media import is_video
 from ..parse_rules import _ALI_SHARE_RE, _PWD_RE, parse_aliyun_share_link, share_provider
 from ..contracts import Decision, ParsedResource, PipelineContext, TaskState
@@ -588,6 +588,7 @@ class TaskOpsMixin(ServiceBase):
             # A source subset invalidates source IDs, not a user-picked
             # destination. _resolve_directory still checks identity and path.
             library = ctx.ns("library")
+            library.pop("season_scan", None)
             manual = library.get("manual_destination") or {}
             direct = library.get("direct_existing") or {}
             if (manual.get("mode") not in ("exact", "series", "organized")
@@ -632,6 +633,15 @@ class TaskOpsMixin(ServiceBase):
             key: destination[key] for key in ("id", "drive_id", "path", "mode", "provider")
         }
         storage = ctx.ns("storage")
+        library.pop("season_scan", None)
+        ctx.ns("organize").pop("gap_result", None)
+        if season_gaps.enabled(ctx) and ctx.state != TaskState.DONE:
+            provider_obj = self.pipeline.reg.get_provider("storage", "aliyun")
+            try:
+                with self.pipeline.scope(ctx):
+                    library["season_scan"] = season_gaps.preview(ctx, provider_obj)
+            except Exception as exc:
+                raise ConflictError(f"无法核对目标目录，未保存：{exc}") from exc
         if ctx.state == TaskState.NEED_MANUAL and (
                 storage.get("manifest") and storage.get("phase") != "stored"):
             # Unknown remote copy outcome: a choice is recorded but it must
@@ -694,6 +704,11 @@ class TaskOpsMixin(ServiceBase):
         except Exception as exc:
             raise ConflictError(f"当前阿里云盘资源库或保存位置无法验证：{exc}") from exc
         if previous == TaskState.NEED_MANUAL:
+            try:
+                with self.pipeline.scope(ctx):
+                    season_gaps.bind_staged(ctx, provider)
+            except ValueError as exc:
+                raise ConflictError(str(exc)) from exc
             # A copied season pack which was incorrectly recognized as E18
             # must NEVER be reinterpreted as E18 for every file.
             if self._landed_single_episode(ctx, allow_completed=True):
@@ -1227,6 +1242,9 @@ class TaskOpsMixin(ServiceBase):
         organize.pop("base_cid", None)
         if not ctx.ns("storage").get("landed"):
             raise ConflictError("任务没有已落地文件记录，不能只重新整理")
+        if season_gaps.enabled(ctx) and not conflict and len(ctx.parsed.episodes) != 1:
+            await asyncio.to_thread(self.apply_task_destination, task_id)
+            return
         pending = organize.pop("pending_conflict", None)
         if conflict:
             organize["resolve"] = conflict
@@ -1468,6 +1486,7 @@ class TaskOpsMixin(ServiceBase):
                 and any(before.get(key) != getattr(ctx.parsed, key)
                         for key in ("title", "year", "media_type", "season", "episodes"))):
             ctx.ns("library").pop("direct_existing", None)
+            ctx.ns("library").pop("season_scan", None)
             ctx.log("修改作品或季集后，原来选择的已有剧集目标目录已失效")
         if (ctx.ns("share_selection").get("file_id")
                 and any(before.get(key) != getattr(ctx.parsed, key)

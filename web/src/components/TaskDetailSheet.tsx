@@ -73,12 +73,15 @@ interface TaskDetailSheetProps {
 
 interface TaskMeta {
   confidence?: { score?: number; caps?: string[] };
-  organize?: { plan?: Array<{ target_dir: string; target_name: string }>;
+  organize?: { gap_result?: { episodes: number[]; skipped: number; unavailable: number[] };
+    plan?: Array<{ target_dir: string; target_name: string }>;
     error?: string; pending_conflict?: IOrganizeConflict;
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
-  library?: { manual_destination?: { id: string; drive_id: string; path: string;
+  library?: { season_scan?: { season: number; present: number; end: number;
+    missing: number[]; staged: number[]; unavailable: number[] };
+    manual_destination?: { id: string; drive_id: string; path: string;
     mode: 'exact' | 'organized' | 'series'; provider: string } };
   share_selection?: { folder_id?: string; url_folder_id?: string; path?: string; file_id?: string; only_episodes?: number[];
     file_name?: string; file_path?: string; file_size?: number };
@@ -208,13 +211,13 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     )) return;
     setBusy(true);
     try {
-      if (action === 'retry') {
+      if (action === 'retry' || action === 'approve') {
         if (can('select_episodes') && JSON.stringify(parseSelectedEpisodes(onlyEpisodesText))
             !== JSON.stringify(meta.share_selection?.only_episodes ?? [])) {
-          toast.error('请先点击「保存本次补集范围」，确认集数后再重试');
+          toast.error('请先点击「保存本次补集范围」，确认集数后再提交');
           return;
         }
-        if (existingFolder && (existingFolder.id !== manualDestination?.id
+        if (action === 'retry' && existingFolder && (existingFolder.id !== manualDestination?.id
             || existingFolder.driveId !== manualDestination?.drive_id
             || destinationMode !== manualDestination?.mode)) {
           if (!existingFolder.driveId) throw new Error('请重新选择阿里云盘目标目录');
@@ -633,9 +636,24 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       setBusy(false);
     }
   };
+  const scan = meta.library?.season_scan;
+  const batch = meta.organize?.gap_result;
+  const useStaged = Boolean(scan && detail?.state === 'need_manual'
+    && can('apply_destination') && parsed?.episodes?.length !== 1);
+  const targetChanged = Boolean(existingFolder && (existingFolder.id !== meta.library?.manual_destination?.id
+    || destinationMode !== meta.library?.manual_destination?.mode));
   const applyTaskDestination = async () => {
+    if (useStaged && (!scan?.staged.length || batch)) {
+      toast.info('暂无可整理的缺集。如目录内容变化，请重新保存目录以刷新扫描结果');
+      return;
+    }
+    if (targetChanged || hasPendingMetadataEdits) {
+      toast.error('请先保存识别修改和目标目录，核对缺集后再整理');
+      return;
+    }
     if (!detail || !window.confirm(
-      '确认把已转存的文件按所选目录重新整理？'
+      useStaged ? `只整理暂存中可补的第 ${scan?.staged.join('、')} 集？已有集和其他暂存文件会保留，不重新转存。`
+      : '确认把已转存的文件按所选目录重新整理？'
       + '\\n不会重新转存分享，不会删除或覆盖已有文件。'
       + '\\n如果已复制整季却只识别出 E18，系统只允许整理已核实的 E18。',
     )) return;
@@ -649,7 +667,12 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       setBusy(false);
     }
   };
-  const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
+  const reorganize = () => {
+    if (targetChanged) return toast.error('请先保存目标目录，核对缺集后再整理');
+    if (useStaged) return void applyTaskDestination();
+    if (conflict) setChoosing(true);
+    else void run('reorganize');
+  };
   const currentSeason = `Season ${String(parsed?.season ?? 1).padStart(2, '0')}`;
   const sourceChange = meta.task?.source_url_override;
   const sourceChangeBlock = !sourceChange ? null
@@ -784,7 +807,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 </div>
               ) : null}
               <div className="text-xs text-muted-foreground">
-                {detail.context.save_dir_alias ? <>保存到「{detail.context.save_dir_alias}」 · </>
+                {manualDestination ? <>保存到「{manualDestination.path}」 · </> : detail.context.save_dir_alias ? <>保存到「{detail.context.save_dir_alias}」 · </>
                   : detail.auto_dir ? <>将存到「{detail.auto_path ?? detail.auto_dir}」 · </> : null}
                 <span title={fullTime(detail.updated_at)}>更新于 {relativeTime(detail.updated_at)}</span>
               </div>
@@ -814,6 +837,23 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                   </p>
                 </div>
               ) : null}
+              {batch ? (
+                <p role="status" className="text-sm text-primary">
+                  已整理第 {batch.episodes.join('、')} 集。其余 {batch.skipped} 个文件未移动。
+                  {batch.skipped > 0 ? '已保留其余文件，核对后可忽略任务，无需再次转存。' : ''}
+                  {batch.unavailable.length ? `暂存中未找到第 ${batch.unavailable.join('、')} 集。` : ''}
+                </p>
+              ) : null}
+              {scan && !targetChanged && !batch && detail.state !== 'done' ? (
+                <div className="rounded-md border p-3 text-sm leading-6" role="status">
+                  <p>第 {scan.season} 季 · 目录已有 {scan.present} 集</p>
+                  <p>扫描时截至第 {scan.end} 集，待补 {scan.missing.join('、') || '无'}</p>
+                  {useStaged ? <>
+                    <p>暂存可补 {scan.staged.join('、') || '无'}</p>
+                    <p>暂存未找到 {scan.unavailable.join('、') || '无'}</p>
+                  </> : <p>转存前会复查目录和分享，只补来源中可用的缺集。</p>}
+                </div>
+              ) : null}
               {destinationBusy ? (
                 <p className="text-xs text-muted-foreground">
                   当前任务正在排队或执行，仍可浏览目录；但不能在云盘复制或整理进行中改变目标，
@@ -836,7 +876,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                     ]} />
                   <Button size="sm" disabled={busy || destinationBusy || !existingFolder.driveId}
                     onClick={() => void saveTaskDestination()}>
-                    <Check />保存这个目标目录
+                    <Check />保存这个目标目录{parsed?.season && destinationMode !== 'organized' ? '并扫描缺集' : ''}
                   </Button>
                   <p className="text-muted-foreground">
                     {destinationBusy ? '须先结束当前任务操作才能保存。' :
@@ -847,7 +887,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               {can('apply_destination') && manualDestination ? (
                 <Button variant="outline" size="sm" disabled={busy}
                   onClick={() => void applyTaskDestination()}>
-                  <FolderTree />确认整理已转存的文件到此目录（不重复转存）
+                  <FolderTree />{useStaged ? '只整理暂存中的缺集（不重复转存）' : '确认整理已转存的文件到此目录（不重复转存）'}
                 </Button>
               ) : null}
               {existingPickerOpen ? (
@@ -943,7 +983,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </Section>
           ) : null}
           {detail.skip_kind !== 'preserved_transfer'
-            && (detail.error || organizeError || (detail.explanation && !meta.organize?.partial_completed)) ? (
+            && (detail.error || organizeError || (detail.explanation && !meta.organize?.partial_completed && !batch)) ? (
             <div className="flex gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div className="min-w-0 space-y-1">
