@@ -6,6 +6,43 @@ import re
 from .media import episode_of, is_video, variety_episode
 
 
+def staged_pack(ctx):
+    p = ctx.parsed
+    ns = ctx.meta.get("storage") or {}
+    return bool(p and p.media_type in ("tv", "anime") and p.title
+                and type(p.season) is int and 1 <= p.season <= 100
+                and len(p.episodes) > 1 and ns.get("phase") == "stored"
+                and (ns.get("provider") or ctx.source_rule.get("storage")) == "aliyun"
+                and (ctx.result or {}).get("storage_verified") and ns.get("landed")
+                and not (ctx.meta.get("task") or {}).get("repair")
+                and not (ctx.meta.get("organize") or {}).get("pending_conflict"))
+
+
+def needs_subset(ctx):
+    if not staged_pack(ctx):
+        return False
+    wanted = set(ctx.parsed.episodes)
+    files = (ctx.ns("storage").get("manifest") or {}).get("files") or []
+    return len(ctx.ns("storage")["landed"]) > len(wanted) or any(
+        f.get("episode") not in wanted or f.get("season") != ctx.parsed.season for f in files)
+
+
+def card(ctx):
+    if not staged_pack(ctx):
+        return None
+    library = ctx.meta.get("library") or {}
+    target = library.get("manual_destination") or {}
+    scan = library.get("season_scan")
+    result = (ctx.meta.get("organize") or {}).get("gap_result")
+    data = {"count": len(ctx.ns("storage")["landed"])}
+    if result:
+        data.update(completed=result["episodes"], skipped=result["skipped"],
+                    unavailable=result["unavailable"])
+    elif scan and scan.get("season") == ctx.parsed.season and target.get("mode") in ("exact", "series"):
+        data.update(path=target["path"], staged=scan["staged"], unavailable=scan["unavailable"])
+    return data
+
+
 def enabled(ctx):
     p = ctx.parsed
     target = ctx.ns("library").get("manual_destination") or {}
@@ -14,8 +51,8 @@ def enabled(ctx):
                 and type(p.season) is int and 1 <= p.season <= 100
                 and target.get("provider") == "aliyun"
                 and target.get("mode") in ("exact", "series")
-                and not any(task.get(k) for k in (
-                    "repair", "force_single_copy", "force_missing_range", "force_copy_all")))
+                and (staged_pack(ctx) or not any(task.get(k) for k in (
+                    "repair", "force_single_copy", "force_missing_range", "force_copy_all"))))
 
 
 def inventory(ctx, storage):

@@ -229,6 +229,7 @@ export default function InboxPage() {
                 return next;
               })}
               onOpen={() => setOpenId(item.task_id)}
+              onScanned={reload}
               onAct={(action, options) => void act(item, action, options)}
               onSubscribe={() => void subscribe(item)}
             />

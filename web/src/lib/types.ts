@@ -163,6 +163,8 @@ export interface IInboxItem {
   preview: string;
   storage_phase: string | null;
   has_landed: boolean;
+  season_gap?: { count: number; path?: string; staged?: number[]; unavailable?: number[];
+    completed?: number[]; skipped?: number } | null;
   organize_error: string | null;
   /** 整理时库里已有同一集 / 同一部的文件，等人选择删除转存文件或覆盖保存。 */
   organize_conflict: IOrganizeConflict | null;

@@ -704,6 +704,8 @@ class TaskOpsMixin(ServiceBase):
         except Exception as exc:
             raise ConflictError(f"当前阿里云盘资源库或保存位置无法验证：{exc}") from exc
         if previous == TaskState.NEED_MANUAL:
+            if season_gaps.needs_subset(ctx) and not season_gaps.enabled(ctx):
+                raise ConflictError("请直接选择已有 Season 目录并扫描缺集，不能将整包按部分集号整理")
             try:
                 with self.pipeline.scope(ctx):
                     season_gaps.bind_staged(ctx, provider)
@@ -1230,6 +1232,9 @@ class TaskOpsMixin(ServiceBase):
                 raise ConflictError("任务没有待处理的文件冲突")
             if save_dir_alias and save_dir_alias != ctx.save_dir_alias:
                 raise ConflictError("处理冲突时不能同时更换保存目录")
+        if not conflict and season_gaps.needs_subset(ctx) and (
+                not season_gaps.enabled(ctx) or (save_dir_alias and save_dir_alias != ctx.save_dir_alias)):
+            raise ConflictError("已转存的文件包含范围外集数，请点「选择季目录并扫描缺集」，再只整理缺集")
         if save_dir_alias and save_dir_alias != ctx.save_dir_alias:
             provider = (ctx.ns("storage").get("provider") or ctx.source_rule.get("storage")
                         or self.pipeline.cfg["defaults"].get("storage", "p115"))

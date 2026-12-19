@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from .. import ai, inbox, release, subscriptions, tmdb
+from .. import ai, inbox, release, season_gaps, subscriptions, tmdb
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
 from .base import ServiceBase
@@ -30,6 +30,7 @@ class ReviewMixin(ServiceBase):
         for row, ctx in rows:
             p = ctx.parsed or ParsedResource()
             meta = ctx.meta
+            gaps = None if pending else season_gaps.card(ctx)
             lines = [re.sub(r"https?://\S+", "", line).strip() for line in (ctx.raw.text or "").splitlines()]
             # 消息没写集数时，用读取分享得到的季、集与大小展示（不改识别结果，转存仍以分享为准）
             share = meta.get("share") or {}
@@ -59,7 +60,8 @@ class ReviewMixin(ServiceBase):
                 "organize_conflict": meta.get("organize", {}).get("pending_conflict"),
                 "transfer_partial": meta.get("storage", {}).get("partial"),
                 **(self._advice_fields(ctx, context) if pending
-                   else {"explanation": self.explanation(ctx.task_id, ctx.state.value)}),
+                   else {"season_gap": gaps, "explanation": None if gaps else
+                         self.explanation(ctx.task_id, ctx.state.value)}),
             })
         return {"items": items, "save_dirs": list(self.pipeline.cfg["save_dirs"]),
                 "save_dir_paths": self.pipeline.dir_paths()}

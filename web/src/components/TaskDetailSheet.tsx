@@ -667,7 +667,14 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       setBusy(false);
     }
   };
+  const needsSeasonScan = isAliyun && !conflict && !useStaged && !batch
+    && (parsed?.episodes?.length ?? 0) > 1 && organizeError?.includes('不在已识别集数中');
   const reorganize = () => {
+    if (needsSeasonScan && !existingFolder) {
+      setExistingPickerOpen(true);
+      return;
+    }
+    if (needsSeasonScan) return void saveTaskDestination();
     if (targetChanged) return toast.error('请先保存目标目录，核对缺集后再整理');
     if (useStaged) return void applyTaskDestination();
     if (conflict) setChoosing(true);
@@ -751,7 +758,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           </Button>
         ) : null}
         {can('reorganize') || conflict ? (
-          <Button variant="outline" size="sm" disabled={busy} onClick={reorganize}><FolderTree />重新整理</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={reorganize}><FolderTree />{needsSeasonScan ? (existingFolder ? '保存目录并扫描缺集' : '选择季目录')
+            : useStaged ? '只整理缺集' : '重新整理'}</Button>
         ) : null}
         {can('subscribe') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void subscribe()}><BellPlus />追这部剧</Button> : null}
       </div>
@@ -983,6 +991,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </Section>
           ) : null}
           {detail.skip_kind !== 'preserved_transfer'
+            && !(useStaged && organizeError?.includes('不在已识别集数中'))
             && (detail.error || organizeError || (detail.explanation && !meta.organize?.partial_completed && !batch)) ? (
             <div className="flex gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />

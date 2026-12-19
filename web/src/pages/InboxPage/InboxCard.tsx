@@ -1,5 +1,8 @@
 import { AlertTriangle, BellPlus, Check, EyeOff, FolderTree, Lightbulb, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
+import { toast } from 'sonner';
+import DirectoryPicker, { type PickedDir } from '@/components/DirectoryPicker';
+import { taskApi } from '@/api/tasks';
 import { MediaCover } from '@/components/app/MediaCover';
 import { MediaMeta } from '@/components/app/MediaMeta';
 import { Select } from '@/components/app/Select';
@@ -11,7 +14,7 @@ import { fullTime, relativeTime } from '@/lib/format';
 import { ADVICE_TONE, CONFIDENCE_CAP_LABELS, TONE_CLASS } from '@/lib/status';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IAdvice, IInboxItem, IShareProbe, TaskActionName } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, errorMessage } from '@/lib/utils';
 import { shareBadge } from './inbox';
 
 /** 建议动作与理由：动作由规则根据事实决定，AI 只负责把理由写通顺。 */
@@ -57,15 +60,35 @@ interface InboxCardProps {
   busy: boolean;
   onToggle: () => void;
   onOpen: () => void;
+  onScanned: () => void;
   onAct: (action: PostedAction, options?: { dir?: string; conflict?: ConflictChoice }) => void;
   onSubscribe: () => void;
 }
 
 /** 待审批 / 待人工的一张卡片；按钮只按服务端给出的 actions 显示。 */
-export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOpen, onAct, onSubscribe }: InboxCardProps) {
+export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onToggle, onOpen, onScanned, onAct, onSubscribe }: InboxCardProps) {
   const [dir, setDir] = useState('');  // 空值 = 按自动分类存放
   const can = (action: TaskActionName) => allows(item.actions, action);
   const manual = item.state === 'need_manual';
+  const [picking, setPicking] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const busy = posting || scanning;
+  const gap = manual && can('reorganize') ? item.season_gap : null;
+  const scan = async (folder: PickedDir) => {
+    if (!folder.driveId || folder.id === '0') {
+      toast.error('请进入已有的季目录后再选择');
+      return;
+    }
+    setScanning(true);
+    try {
+      await taskApi.selectDestination(item.task_id, folder.id, folder.driveId, 'exact');
+      onScanned();
+    } catch (err) {
+      toast.error(errorMessage(err, '扫描缺集失败'));
+    } finally {
+      setScanning(false);
+    }
+  };
   const autoTarget = item.auto_path ?? item.auto_dir ?? '按分类';
   const autoAlias = item.auto_dir?.split('/')[0] ?? '';  // 不改目录时自动用的保存目录
   const share = shareBadge(item.share);
@@ -123,7 +146,22 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             ))}
           </div>
         ) : null}
-        {manual ? (
+        {gap ? (
+          <div role="status" className="mt-2 space-y-1 break-all rounded-lg bg-muted/50 p-3 text-xs leading-5">
+            {gap.completed ? (
+              <p>已整理第 {gap.completed.join('、')} 集，其余 {gap.skipped} 个文件已保留。核对后可忽略任务。</p>
+            ) : <>
+              <p>已转存 {gap.count} 个文件。只整理缺集，不重复转存。</p>
+              {gap.path ? <>
+                <p>目标目录 {gap.path}</p>
+                <p>暂存可补 {gap.staged?.join('、') || '无'}</p>
+              </> : <p>请选择《{item.title}》已有的 Season {String(item.season).padStart(2, '0')} 目录。</p>}
+            </>}
+            {gap.unavailable?.length ? <p>暂存未找到第 {gap.unavailable.join('、')} 集</p> : null}
+            {item.organize_error && !gap.completed && !item.organize_error.includes('不在已识别集数中')
+              ? <p className="text-destructive">{item.organize_error}</p> : null}
+          </div>
+        ) : manual ? (
           <div className="mt-2 flex gap-2 rounded-lg bg-destructive/5 px-2.5 py-2 text-xs leading-5 text-destructive">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             {item.explanation ? (
@@ -177,6 +215,19 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
           {can('resolve_conflict') && item.organize_conflict ? (
             <ConflictButtons conflict={item.organize_conflict} busy={busy}
               onChoose={(choice) => onAct('resolve_conflict', { conflict: choice })} />
+          ) : gap ? (
+            <>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setPicking(true)}>
+                <FolderTree />{scanning ? '扫描中…' : '选择季目录并扫描缺集'}
+              </Button>
+              {gap.staged?.length ? (
+                <Button size="sm" disabled={busy} onClick={() => onAct('reorganize')}>
+                  <Check />只整理缺集（{gap.staged.length} 集）
+                </Button>
+              ) : null}
+              {picking ? <DirectoryPicker open initialProvider="aliyun" fixedProvider="aliyun"
+                forbidRoot onOpenChange={setPicking} onSelect={(folder) => void scan(folder)} /> : null}
+            </>
           ) : can('reorganize') ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => onAct('reorganize')}><FolderTree />重新整理</Button>
           ) : null}

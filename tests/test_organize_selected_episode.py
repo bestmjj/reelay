@@ -513,6 +513,41 @@ class OnlyE18FromCopiedSeason(WebCase):
         self.assertEqual(queued.state, TaskState.DONE, queued.trail)
         self.assertEqual(self.drive.deleted, [])
 
+    def test_inbox_legacy_pack_requires_scan_then_organizes_without_copy(self):
+        store = self.app.state.store
+        ctx = store.get_task(self.ctx.task_id)
+        ctx.parsed.episodes = [16, 17, 18]
+        ctx.meta.pop("library", None)
+        ctx.ns("task")["force_copy_all"] = {"season": 1}
+        ctx.ns("storage")["identity"] = dict(
+            provider="aliyun", cid="season-dir", share_code=ctx.parsed.share_code,
+            title=ctx.parsed.title, season=1, episodes=list(range(1, 19)))
+        store.save_task(ctx)
+        for ep in range(1, 16):
+            self.drive.items[str(ep)] = dict(id=str(ep), name=f"S01E{ep:02}.mp4",
+                                             parent_id="season-dir", size=123, is_dir=False)
+
+        def card():
+            return self.client.get("/api/inbox?state=need_manual").json()["items"][0]
+
+        self.assertEqual(card()["season_gap"], {"count": 18})
+        retry = self.client.post(self.url + "/reorganize", json={})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn("扫描缺集", retry.text)
+        self.assertEqual(self.drive.writes, [])
+        self.assertEqual(self.select_target().status_code, 200)
+        self.assertEqual(card()["season_gap"]["staged"], [16, 18])
+        self.assertEqual(self.client.post(self.url + "/reorganize", json={}).status_code, 200)
+        pipeline = self.app.state.pipeline
+        provider = pipeline.reg.get_provider("storage", "aliyun")
+        with patch.object(provider, "save", new_callable=AsyncMock) as copy:
+            asyncio.run(pipeline.execute_save(store.get_task(ctx.task_id)))
+            copy.assert_not_called()
+        self.assertEqual(card()["season_gap"]["completed"], [16, 18])
+        self.assertIsNone(card()["explanation"])
+        self.assertEqual({row[1] for row in self.drive.writes}, {"landed-16", "landed-18"})
+        self.assertEqual(self.drive.deleted, [])
+
     def test_batch_destination_api_uses_only_missing_staged_ids(self):
         store = self.app.state.store
         ctx = store.get_task(self.ctx.task_id)
