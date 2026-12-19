@@ -461,8 +461,20 @@ class Organizer(_MediaLibrary):
             if not same_id and tmdb.normalize(existing_title) != tmdb.normalize(ctx.parsed.title):
                 raise ValueError("所选文件夹不是已识别作品的主目录；请先修正片名或选择正确作品")
             existing_year = _folder_year(folder_name)
+            # Explicitly chosen numbered sequel: the batch year can differ
+            # from first air year. Never relax automatic matching or ID checks.
+            manual = ctx.ns("library").get("manual_destination") or {}
+            later_batch = (
+                existing_id and not work_id and existing_title == ctx.parsed.title
+                and ctx.parsed.media_type in ("tv", "anime") and (ctx.parsed.season or 0) > 1
+                and existing_year and ctx.parsed.year and existing_year < ctx.parsed.year
+                and not destination.get("auto_reused") and manual.get("mode") == "series"
+                and manual.get("id") and manual.get("drive_id")
+                and all(manual.get(k) == destination.get(k)
+                        for k in ("id", "drive_id", "path", "provider"))
+            )
             if (existing_year and ctx.parsed.year and existing_year != ctx.parsed.year
-                    and not same_id):
+                    and not same_id and not later_batch):
                 raise ValueError("所选作品目录年份不一致，无法确定是否为同一部作品")
             if not (ctx.parsed.media_type in ("tv", "anime") or ctx.parsed.episodes):
                 raise ValueError("电影不应使用现有剧集主目录按季整理")

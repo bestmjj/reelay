@@ -142,8 +142,11 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     setDraft(detail?.context.parsed ?? {});
     setEpisodesText((detail?.context.parsed?.episodes ?? []).join(', '));
     const selection = detail?.context.meta?.share_selection;
-    setOnlyEpisodesText(Array.isArray(selection?.only_episodes)
-      ? selection.only_episodes.join(', ') : '');
+    const previousRange = shown?.context.meta?.share_selection?.only_episodes;
+    if (!sameTaskAndWork || JSON.stringify(previousRange ?? []) !== JSON.stringify(selection?.only_episodes ?? [])) {
+      setOnlyEpisodesText(Array.isArray(selection?.only_episodes)
+        ? selection.only_episodes.join(', ') : '');
+    }
     const raw = detail?.context.raw;
     setShareUrlInput(
       (detail?.context.meta?.task as TaskMeta['task'] | undefined)?.source_url_override?.url
@@ -205,6 +208,21 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     )) return;
     setBusy(true);
     try {
+      if (action === 'retry') {
+        if (can('select_episodes') && JSON.stringify(parseSelectedEpisodes(onlyEpisodesText))
+            !== JSON.stringify(meta.share_selection?.only_episodes ?? [])) {
+          toast.error('请先点击「保存本次补集范围」，确认集数后再重试');
+          return;
+        }
+        if (existingFolder && (existingFolder.id !== manualDestination?.id
+            || existingFolder.driveId !== manualDestination?.drive_id
+            || destinationMode !== manualDestination?.mode)) {
+          if (!existingFolder.driveId) throw new Error('请重新选择阿里云盘目标目录');
+          const saved = await taskApi.selectDestination(
+            detail.task_id, existingFolder.id, existingFolder.driveId, destinationMode);
+          loaded.mutate(() => saved);
+        }
+      }
       const body = action === 'approve' && existingFolder
         ? { existing_folder_id: existingFolder.id, existing_drive_id: existingFolder.driveId,
             destination_mode: destinationMode }
@@ -822,7 +840,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                   </Button>
                   <p className="text-muted-foreground">
                     {destinationBusy ? '须先结束当前任务操作才能保存。' :
-                      '保存目录只记录选择，不会立即复制或移动云盘文件。'}
+                      '保存目录只记录选择。点击「重试」会先保存并核验当前选择，再提交任务。'}
                   </p>
                 </div>
               ) : null}

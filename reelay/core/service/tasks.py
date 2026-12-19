@@ -585,7 +585,15 @@ class TaskOpsMixin(ServiceBase):
         # force a fresh read instead of reusing a wrong file or HDR folder.
         old = selection.get("only_episodes") or []
         if selected != old:
-            ctx.ns("library").pop("direct_existing", None)
+            # A source subset invalidates source IDs, not a user-picked
+            # destination. _resolve_directory still checks identity and path.
+            library = ctx.ns("library")
+            manual = library.get("manual_destination") or {}
+            direct = library.get("direct_existing") or {}
+            if (manual.get("mode") not in ("exact", "series", "organized")
+                    or any(manual.get(k) != direct.get(k)
+                           for k in ("id", "drive_id", "path", "provider", "mode"))):
+                library.pop("direct_existing", None)
             for key in ("file_id", "file_name", "file_path", "file_size",
                         "folder_id", "path"):
                 selection.pop(key, None)
@@ -1143,6 +1151,21 @@ class TaskOpsMixin(ServiceBase):
             next_state = TaskState.QUEUED
         if next_state not in (TaskState.RECEIVED, TaskState.QUEUED, TaskState.STORED):
             raise ConflictError("任务重试阶段无效，请核验检查点")
+        # Older versions cleared direct_existing on episode edits. Never
+        # silently fall back to automatic routing for a saved manual target.
+        library = ctx.ns("library")
+        if (next_state == TaskState.QUEUED and library.get("manual_destination")
+                and not library.get("direct_existing")
+                and not ctx.ns("storage").get("manifest")
+                and not ctx.ns("storage").get("landed")):
+            manual = library["manual_destination"]
+            target = self._verify_existing_episode_folder(
+                ctx, manual["id"], manual["drive_id"], manual["mode"])
+            if target["path"] != manual["path"]:
+                raise ConflictError("原保存位置已经变化，请重新选择并保存目标目录后再重试")
+            library["direct_existing"] = target
+            library.pop("relative_category", None)
+            library.pop("category_path", None)
         ctx.state = next_state
         ctx.ns("task")["generation"] = ctx.ns("task").get("generation", 0) + 1
         ctx.ns("task").pop("no_auto_retry", None)  # 人工已介入，之后的失败可再自动重试

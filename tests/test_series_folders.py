@@ -105,6 +105,34 @@ class SeriesOnlyPlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("S03E21", plan[0]["target_name"])
         self.assertNotIn("仙逆 (2023)/仙逆", plan[0]["target_dir"])
 
+    async def test_manual_later_batch_keeps_destination_after_subset_and_retry(self):
+        from unittest.mock import Mock
+        from reelay.core.contracts import TaskState
+        from reelay.core.service.tasks import TaskOpsMixin
+
+        ctx = PipelineContext(RawMessage("@source", "subset", "诛仙"))
+        ctx.state = TaskState.FAILED
+        eps = list(range(21, 27))
+        ctx.parsed = ParsedResource(is_media=True, title="诛仙", year=2026,
+                                    media_type="anime", season=4, episodes=eps)
+        ctx.save_dir_cid = "show"
+        manual = dict(id="show", drive_id="d", provider="aliyun", mode="series",
+                      path="/动漫/诛仙 (2022) [tmdbid=206484]")
+        ctx.ns("library").update(manual_destination=manual, direct_existing=dict(manual))
+        ctx.ns("share_selection").update(file_id="old", folder_id="old")
+        service = Mock()
+        service._require_context.return_value = ctx
+        TaskOpsMixin.set_episode_selection(service, "subset", eps)
+        self.assertEqual(ctx.ns("share_selection"), {"only_episodes": eps})
+        await TaskOpsMixin.retry(service, "subset")
+        self.assertEqual(ctx.state, TaskState.QUEUED)
+        self.assertEqual(ctx.ns("library")["direct_existing"], manual)
+        ctx.ns("storage")["landed"] = [
+            {"id": str(ep), "name": f"诛仙.S04E{ep}.mp4", "size": 900000} for ep in eps]
+        await Organizer().prepare(ctx)
+        plan = ctx.ns("organize")["plan"]
+        self.assertEqual([p["target_dir"] for p in plan], ["Season 04"] * 6)
+
     async def test_wrong_show_folder_is_rejected_before_move(self):
         ctx = PipelineContext(RawMessage("@source", "wrong-root", "仙逆"))
         ctx.parsed = ParsedResource(
