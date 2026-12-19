@@ -463,6 +463,7 @@ class TaskOpsMixin(ServiceBase):
             ctx.ns("library")["manual_destination"] = copy.deepcopy(target)
         ctx.ns("task")["force_missing_range"] = {
             "season": season, "episodes": requested, "share_code": ctx.parsed.share_code,
+            **({"origin_share_code": ctx.parsed.share_code} if recovering else {}),
         }
         ctx.ns("task")["generation"] = ctx.ns("task").get("generation", 0) + 1
         ctx.ns("task")["user_reopened_duplicate"] = True
@@ -819,10 +820,42 @@ class TaskOpsMixin(ServiceBase):
         if folder_id:
             selection["url_folder_id"] = folder_id
         task = ctx.ns("task")
+        previous_range = task.get("force_missing_range") or {}
+        recovering = task.get("recover_staged_from")
+        # A missing-only draft (including a staged-file recovery draft) may
+        # need its dead share replaced. Dropping the forced episode range here
+        # would turn it into an ordinary whole-share task: the normal dedup
+        # path would compare the new folder against the stale episode ledger,
+        # see every file as already stored, and silently skip the very gaps
+        # the user asked to recover. Keep the verified episode subset bound to
+        # the replacement share; the user still has to pick the source folder.
+        rearm = None
+        if ctx.parsed and ctx.source_rule.get("storage") == "aliyun":
+            forced = previous_range or (
+                {"season": ctx.parsed.season, "episodes": list(ctx.parsed.episodes or [])}
+                if recovering else {})
+            episodes = list(forced.get("episodes") or [])
+            if (ctx.parsed.media_type in ("tv", "anime")
+                    and type(ctx.parsed.season) is int and 1 <= ctx.parsed.season <= 100
+                    and ctx.parsed.season == forced.get("season")
+                    and episodes and len(episodes) <= 100
+                    and list(ctx.parsed.episodes or []) == episodes):
+                origin = forced.get("origin_share_code") or forced.get("share_code")
+                if recovering:
+                    parent = self.store.get_task(str(recovering))
+                    if parent and parent.parsed and parent.parsed.share_code:
+                        origin = parent.parsed.share_code
+                rearm = {"season": ctx.parsed.season, "episodes": episodes,
+                         "share_code": code}
+                if origin:
+                    rearm["origin_share_code"] = origin
         for key in ("skip", "force_single_copy", "force_copy_all", "force_missing_range",
                     "user_approved", "user_reopened_duplicate", "retry_from",
                     "promoted_simulation", "simulation_identity_changed"):
             task.pop(key, None)
+        if rearm:
+            task["force_missing_range"] = rearm
+            selection["only_episodes"] = list(rearm["episodes"])
         task["source_url_override"] = {
             "url": link, "folder_id": folder_id, "previous_share_code": old_code,
         }
@@ -846,7 +879,9 @@ class TaskOpsMixin(ServiceBase):
                 f"旧来源 {existing_url or '未记录'} 已失效。"
                 + (f" 链接指定文件夹 {folder_id}，须读取并确认。" if folder_id
                    else " 须重新选择分享来源。")
-                + " 不发起网盘复制，不沿用旧源文件、去重选择或目标目录授权")
+                + " 不发起网盘复制，不沿用旧源文件、去重选择或目标目录授权"
+                + (f"；本次只补缺集 {', '.join(f'E{ep:03d}' for ep in rearm['episodes'])}"
+                   "，仍需重新选择来源文件夹确认" if rearm else ""))
         self._update(ctx, expected=previous_state, reset_retries=previous_state == TaskState.FAILED)
         return self.get_task(task_id)
 

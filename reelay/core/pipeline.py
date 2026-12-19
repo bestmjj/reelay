@@ -1212,9 +1212,15 @@ class Pipeline:
                 parent_id = ctx.ns("task").get("recover_staged_from")
                 if parent_id:
                     parent = self.store.get_task(parent_id)
+                    # A recovery draft may have replaced the original (dead)
+                    # share with a new one; origin_share_code still binds it
+                    # to the parent task it was verified against.
+                    origin_code = (forced_range.get("origin_share_code")
+                                   or forced_range.get("share_code"))
                     if (not parent or parent.state != TaskState.NEED_MANUAL
                             or ctx.task_id not in (parent.ns("task").get("bulk_missing_children") or [])
-                            or parent.parsed.share_code != ctx.parsed.share_code
+                            or parent.parsed.share_code != origin_code
+                            or ctx.parsed.share_code != forced_range.get("share_code")
                             or parent.parsed.season != ctx.parsed.season):
                         raise NeedsManual("原暂存任务已变化，停止补集")
                     with self.scope(ctx):

@@ -186,6 +186,37 @@ class ReplaceAliyunTaskTests(WebCase):
                          .ns("share_selection"), {})
         self.assertEqual(self.client.post(self.api + "/approve", json={}).status_code, 409)
 
+    def test_missing_range_draft_keeps_subset_after_share_replaced(self):
+        ctx = self.app.state.store.get_task(self.ctx.task_id)
+        ctx.ns("task").pop("force_single_copy", None)
+        ctx.ns("task")["force_missing_range"] = {
+            "season": 1, "episodes": [18], "share_code": "OLD01234",
+        }
+        ctx.ns("share_selection").clear()
+        ctx.ns("share_selection").update({
+            "folder_id": "old-dir", "share_code": "OLD01234", "provider": "aliyun",
+            "only_episodes": [18],
+        })
+        self.app.state.store.save_task(ctx)
+        changed = self.replace()
+        self.assertEqual(changed.status_code, 200, changed.text)
+        draft = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(draft.ns("task")["force_missing_range"], {
+            "season": 1, "episodes": [18], "share_code": CODE,
+            "origin_share_code": "OLD01234",
+        })
+        self.assertEqual(draft.ns("share_selection"), {
+            "url_folder_id": FOLDER, "only_episodes": [18],
+        })
+        self.assertEqual(draft.parsed.episodes, [18])
+        chosen = self.client.post(self.api + "/share-folder", json={
+            "folder_id": FOLDER, "remember": False,
+        })
+        self.assertEqual(chosen.status_code, 200, chosen.text)
+        selected = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(selected.ns("share_selection")["only_episodes"], [18])
+        self.assertEqual(selected.ns("task")["force_missing_range"]["share_code"], CODE)
+
     def test_prior_simulation_cannot_rebind_replacement_to_old_code(self):
         ctx = self.app.state.store.get_task(self.ctx.task_id)
         ctx.raw.extra.update({"simulation_import": True, "simulation_subscription_id": 12})
