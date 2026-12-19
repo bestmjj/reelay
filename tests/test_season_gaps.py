@@ -108,3 +108,84 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConflictError):
             self.choose()
         self.drive.move.assert_not_called()
+
+    async def organize_gaps(self):
+        self.ctx.state = TaskState.NEED_MANUAL
+        await self.ops.requeue_organize("task")
+        services = MagicMock()
+        services.storage.return_value = self.storage
+        services.state.return_value.get.return_value = None
+        with runtime.scope({}, services):
+            await Organizer().run(self.ctx)
+        self.storage.save.assert_not_called()
+        self.drive.delete.assert_not_called()
+        return self.ctx.ns("organize")
+
+    async def test_seven_gaps_with_point_lookup_404(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        # The share skips E20, which is already filed. E17 is present in staging.
+        self.ctx.parsed.episodes = [17, *range(21, 27)]
+        source = next(f for f in self.files if f["episode"] == 20)
+        source.update(episode=17, name="17 4K.mp4", id="src-17")
+        copy = next(f for f in self.ctx.ns("storage")["landed"] if f["episode"] == 20)
+        copy.update(source, id="0017")
+        del self.rows["copy-20"]
+        self.rows["0017"] = dict(copy)
+
+        def lookup(fid):
+            if fid == "0017":
+                raise AliyunAPIError(404, "NotFound.File")
+            return dict(self.rows[fid])
+
+        self.drive.get_attr.side_effect = lookup
+        self.ctx.ns("organize")["error"] = str(AliyunAPIError(404, "NotFound.File"))
+        self.choose()
+        self.assertNotIn("error", self.ctx.ns("organize"))
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["episodes"], [17, *range(21, 27)])
+        self.assertEqual(self.drive.move.call_count, 7)
+        self.assertEqual(self.rows["0017"]["parent_id"], "season")
+        self.assertEqual(len(self.drive.iterdir("stage")), 18)
+
+    async def test_disappeared_after_scan_never_substitute_same_name(self):
+        self.rows["other"] = dict(self.rows.pop("copy-21"), id="other")
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["unavailable"], [17, 21])
+        self.assertEqual(self.rows["other"]["parent_id"], "stage")
+        self.assertEqual(self.drive.move.call_count, 5)
+
+    def test_stage_folder_not_found(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        listing = self.drive.iterdir.side_effect
+
+        def folders(cid):
+            if cid == "stage":
+                raise AliyunAPIError(404, "NotFound.File")
+            return listing(cid)
+
+        self.drive.iterdir.side_effect = folders
+        with self.assertRaisesRegex(ConflictError, "暂存目录不存在"):
+            self.choose()
+        self.drive.move.assert_not_called()
+
+    async def test_resume_after_partial_move_and_rename(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        move = self.drive.move.side_effect
+
+        def interrupted(fid, parent):
+            if fid == "copy-22":
+                raise AliyunAPIError(404, "NotFound.File")
+            move(fid, parent)
+
+        self.drive.move.side_effect = interrupted
+        org = await self.organize_gaps()
+        self.assertIn("第 22 集移动", org["error"])
+        self.assertEqual(self.drive.move.call_count, 2)
+        self.assertEqual(self.rows["copy-21"]["parent_id"], "season")
+        self.assertEqual(self.rows["copy-22"]["parent_id"], "stage")
+        self.ctx.state = TaskState.NEED_MANUAL
+        self.drive.move.side_effect = move
+        self.choose()
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["episodes"], list(range(22, 27)))
+        self.assertEqual(self.drive.rename.call_count, 6)

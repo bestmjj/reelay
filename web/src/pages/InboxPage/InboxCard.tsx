@@ -149,12 +149,12 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
         {gap ? (
           <div role="status" className="mt-2 space-y-1 break-all rounded-lg bg-muted/50 p-3 text-xs leading-5">
             {gap.completed ? (
-              <p>已整理第 {gap.completed.join('、')} 集，其余 {gap.skipped} 个文件已保留。核对后可忽略任务。</p>
+              <p>已整理第 {gap.completed.join('、')} 集，本次跳过 {gap.skipped} 个文件。核对后可忽略任务。</p>
             ) : <>
-              <p>已转存 {gap.count} 个文件。只整理缺集，不重复转存。</p>
+              <p>转存记录共 {gap.count} 个文件。只整理缺集，不重复转存。</p>
               {gap.path ? <>
                 <p>目标目录 {gap.path}</p>
-                <p>暂存可补 {gap.staged?.join('、') || '无'}</p>
+                <p>扫描时已核验可补 {gap.staged?.join('、') || '无'}</p>
               </> : <p>请选择《{item.title}》已有的 Season {String(item.season).padStart(2, '0')} 目录。</p>}
             </>}
             {gap.unavailable?.length ? <p>暂存未找到第 {gap.unavailable.join('、')} 集</p> : null}

@@ -514,6 +514,7 @@ class Organizer(_MediaLibrary):
             plan = ctx.ns("organize")["plan"]
             drive = runtime.services().storage(ctx.ns("storage").get("provider", "p115")).library()
             await run_blocking(self._apply_sync, ctx, ctx.parsed, plan, drive)
+            ctx.ns("organize").pop("gap_step", None)
             self._cleanup(ctx, drive)
             organize = ctx.ns("organize")
             selected = organize.pop("single_episode", None)
@@ -554,6 +555,11 @@ class Organizer(_MediaLibrary):
         except StorageBusy:
             raise  # 网盘暂时拒绝一切请求（如 115 风控冷却）：交给内核到点再整理，不算失败
         except Exception as exc:
+            from reelay.core.season_gaps import file_not_found
+            step = ctx.ns("organize").pop("gap_step", None)
+            if step and file_not_found(exc):
+                ctx.ns("library").pop("season_scan", None)
+                exc = ValueError(f"{step}失败，{exc}。请重新扫描缺集，未重复转存")
             ctx.ns("organize")["error"] = str(exc)
             ctx.ns("organize")["applied"] = False
             ctx.log(f"整理未完成：{exc}")
@@ -645,7 +651,10 @@ class Organizer(_MediaLibrary):
             runtime.services().store.save_task(ctx)
 
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
-        base_cid = _fid(ctx.save_dir_cid or 0)
+        organize = ctx.ns("organize")
+        batch = organize.get("gap_batch")
+        as_id = str if batch else _fid
+        base_cid = as_id(ctx.save_dir_cid or 0)
         dir_cache: dict[str, int] = {}
 
         def ensure_dir(rel_dir: str) -> int:
@@ -672,15 +681,35 @@ class Organizer(_MediaLibrary):
             dir_cache[rel_dir] = pid
             return pid
 
-        organize = ctx.ns("organize")
-        batch = organize.get("gap_batch")
+        def read_file(item, parent, *, final=False):
+            fid = as_id(item["src_id"])
+            if not batch:
+                return drive.get_attr(fid)
+            from reelay.core.season_gaps import file_not_found
+            ep = _episode_of(item["src_name"])[1]
+            label = "目标" if final else "暂存"
+            organize["gap_step"] = f"第 {ep} 集核验{label}文件"
+            try:
+                row = drive.get_attr(fid)
+            except Exception as exc:
+                if not file_not_found(exc):
+                    raise
+                # A failed point lookup is never grounds to substitute a same-name file.
+                matches = [r for r in drive.iterdir(parent) if str(r.get("id")) == fid]
+                if len(matches) != 1:
+                    raise ValueError(f"第 {ep} 集在{label}目录中未找到原文件 ID（404），请重新扫描") from exc
+                row = matches[0]
+            if (str(row.get("id")) != fid or row.get("is_dir")
+                    or str(row.get("parent_id")) != str(parent)
+                    or row.get("name") not in (item["src_name"], item["target_name"])
+                    or row.get("size") != item["size"]
+                    or item.get("sha1") and (row.get("sha1") or "").upper() != item["sha1"].upper()):
+                raise ValueError(f"第 {ep} 集{label}文件核验失败，请重新扫描")
+            return row
+
         if batch:
             for item in plan:
-                row = drive.get_attr(_fid(item["src_id"]))
-                if (str(row.get("id")) != str(item["src_id"])
-                        or str(row.get("parent_id")) != batch["stage"]
-                        or row.get("name") != item["src_name"] or row.get("size") != item["size"]):
-                    raise ValueError("暂存文件位置、名称或大小已变化，请重新扫描")
+                read_file(item, batch["stage"])
         organize.setdefault("conflicts", [])  # 每处冲突怎么处理的（见 _record_conflict），媒体库据此排除被替换的文件
         # 人工在冲突时选的处理（删除转存文件 / 覆盖保存）优先于配置的策略，整理成功后清除
         strategy = organize.get("resolve") or runtime.get("plugins.organizer.conflict", "manual")
@@ -702,10 +731,10 @@ class Organizer(_MediaLibrary):
         state = runtime.services().state(self.name)
         new_rank = resolution_rank(p.resolution)
         title, is_tv = _safe(p.title), p.media_type == "tv" or bool(p.episodes)
-        ours = {_fid(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
+        ours = {as_id(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
 
         for item in plan:
-            source_id = _fid(item["src_id"])
+            source_id = as_id(item["src_id"])
             skipped = state.get(f"skipped:{source_id}")
             if skipped:
                 if no_delete:
@@ -715,8 +744,13 @@ class Organizer(_MediaLibrary):
                 if parent is not None and any(x["id"] == source_id for x in drive.iterdir(_fid(parent))):
                     self._remove(drive, source_id, parent, "本次转存的文件")
                 continue
+            if batch:
+                ep = _episode_of(item["src_name"])[1]
+                organize["gap_step"] = f"第 {ep} 集定位目标目录"
             target_cid = ensure_dir(item["target_dir"])
-            current = drive.get_attr(source_id)
+            current = read_file(item, batch["stage"] if batch else None)
+            if batch:
+                organize["gap_step"] = f"第 {ep} 集检查目标目录"
             if item.get("size") is not None and current.get("size") != item["size"]:
                 raise ValueError("落地文件大小已变化，停止整理")
             if item.get("sha1") and (current.get("sha1") or '').upper() != item["sha1"].upper():
@@ -756,11 +790,15 @@ class Organizer(_MediaLibrary):
                     ctx.log(f"覆盖保存：库里的「{existing.get('name')}」已删除，换成本次转存的文件")
             # 根据真实文件 ID 的当前位置续跑；已改名或已移动的步骤无需重做。
             if current["name"] != target_name:
+                if batch:
+                    organize["gap_step"] = f"第 {ep} 集改名"
                 drive.rename(source_id, target_name)
             if current["parent_id"] != target_cid:
+                if batch:
+                    organize["gap_step"] = f"第 {ep} 集移动到目标目录"
                 drive.move(source_id, target_cid)
             state.set(f"file:{source_id}", {"rank": candidate["rank"], "release": candidate["release"],
                                             "size": current.get("size"), "name": item.get("src_name")})
-            final = drive.get_attr(source_id)
+            final = read_file(item, target_cid, final=True)
             if final["parent_id"] != target_cid or final["name"] != target_name:
                 raise RuntimeError("整理读回核验不通过，保留计划供后续重试")

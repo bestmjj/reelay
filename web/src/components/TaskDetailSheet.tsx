@@ -79,7 +79,7 @@ interface TaskMeta {
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
-  library?: { season_scan?: { season: number; present: number; end: number;
+  library?: { season_scan?: { live_checked?: boolean; season: number; present: number; end: number;
     missing: number[]; staged: number[]; unavailable: number[] };
     manual_destination?: { id: string; drive_id: string; path: string;
     mode: 'exact' | 'organized' | 'series'; provider: string } };
@@ -643,6 +643,10 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const targetChanged = Boolean(existingFolder && (existingFolder.id !== meta.library?.manual_destination?.id
     || destinationMode !== meta.library?.manual_destination?.mode));
   const applyTaskDestination = async () => {
+    if (useStaged && !scan?.live_checked) {
+      toast.info('上次扫描未核验暂存文件，请重新选择季目录并扫描缺集');
+      return;
+    }
     if (useStaged && (!scan?.staged.length || batch)) {
       toast.info('暂无可整理的缺集。如目录内容变化，请重新保存目录以刷新扫描结果');
       return;
@@ -856,8 +860,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 <div className="rounded-md border p-3 text-sm leading-6" role="status">
                   <p>第 {scan.season} 季 · 目录已有 {scan.present} 集</p>
                   <p>扫描时截至第 {scan.end} 集，待补 {scan.missing.join('、') || '无'}</p>
-                  {useStaged ? <>
-                    <p>暂存可补 {scan.staged.join('、') || '无'}</p>
+                  {useStaged && !scan.live_checked ? <p>请重新选择季目录并扫描缺集，核验实际暂存文件。</p> : useStaged ? <>
+                    <p>扫描时已核验可补 {scan.staged.join('、') || '无'}</p>
                     <p>暂存未找到 {scan.unavailable.join('、') || '无'}</p>
                   </> : <p>转存前会复查目录和分享，只补来源中可用的缺集。</p>}
                 </div>

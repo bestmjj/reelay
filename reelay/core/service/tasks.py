@@ -640,6 +640,9 @@ class TaskOpsMixin(ServiceBase):
             try:
                 with self.pipeline.scope(ctx):
                     library["season_scan"] = season_gaps.preview(ctx, provider_obj)
+                    if (library["season_scan"].get("live_checked")
+                            and "NotFound.File" in (ctx.ns("organize").get("error") or "")):
+                        ctx.ns("organize").pop("error", None)
             except Exception as exc:
                 raise ConflictError(f"无法核对目标目录，未保存：{exc}") from exc
         if ctx.state == TaskState.NEED_MANUAL and (
@@ -1242,14 +1245,14 @@ class TaskOpsMixin(ServiceBase):
             ctx.save_dir_alias = save_dir_alias
             ctx.save_dir_cid = self.pipeline.cfg["save_dirs"][save_dir_alias]
             ctx.meta.pop("library", None)  # 改到其他目录后不再套用分类子目录
-        # 按当前的命名模板重新生成整理计划；整理按文件 ID 读取实际位置续跑，已移动、改名的文件会挪到新位置
-        organize.pop("plan", None)
-        organize.pop("base_cid", None)
         if not ctx.ns("storage").get("landed"):
             raise ConflictError("任务没有已落地文件记录，不能只重新整理")
         if season_gaps.enabled(ctx) and not conflict and len(ctx.parsed.episodes) != 1:
             await asyncio.to_thread(self.apply_task_destination, task_id)
             return
+        # 按当前的命名模板重新生成整理计划；整理按文件 ID 读取实际位置续跑，已移动、改名的文件会挪到新位置
+        organize.pop("plan", None)
+        organize.pop("base_cid", None)
         pending = organize.pop("pending_conflict", None)
         if conflict:
             organize["resolve"] = conflict

@@ -38,7 +38,7 @@ def card(ctx):
     if result:
         data.update(completed=result["episodes"], skipped=result["skipped"],
                     unavailable=result["unavailable"])
-    elif scan and scan.get("season") == ctx.parsed.season and target.get("mode") in ("exact", "series"):
+    elif scan and scan.get("live_checked") and scan.get("season") == ctx.parsed.season and target.get("mode") in ("exact", "series"):
         data.update(path=target["path"], staged=scan["staged"], unavailable=scan["unavailable"])
     return data
 
@@ -95,8 +95,60 @@ def inventory(ctx, storage):
     return present
 
 
+def file_not_found(exc):
+    return getattr(exc, "status", None) == 404 and getattr(exc, "code", None) == "NotFound.File"
+
+
+def _live_episodes(ctx, storage, files, missing):
+    ns = ctx.ns("storage")
+    manifest = ns["manifest"]
+    stage = manifest.get("staging_cid")
+    if not stage or str(manifest.get("drive_id")) != str(storage.client.drive_id):
+        raise ValueError("暂存清单或资源库未核验，不能自动整理")
+    try:
+        rows = list(storage.library().iterdir(str(stage)))
+    except Exception as exc:
+        if file_not_found(exc):
+            raise ValueError("暂存目录不存在或无法访问（404），请核对原转存目录。未重新转存") from exc
+        raise
+    live = {}
+    for row in rows:
+        if (row.get("id") and not row.get("is_dir") and str(row.get("parent_id")) == str(stage)):
+            fid = str(row["id"])
+            if fid in live:
+                raise ValueError("暂存目录返回重复文件 ID，请重新扫描")
+            live[fid] = row
+    renamed = {str(item["src_id"]): item["target_name"]
+               for item in ctx.ns("organize").get("plan") or []}
+    available = set()
+    for f in files:
+        ep = f.get("episode")
+        if f.get("season") != ctx.parsed.season or ep not in missing:
+            continue
+        copies = [x for x in ns["landed"] if x.get("name") == f["name"] and not x.get("is_dir")]
+        if len(copies) != 1 or not copies[0].get("id"):
+            raise ValueError(f"无法唯一核验已转存的第 {ep} 集")
+        copy = copies[0]
+        fid = str(copy["id"])
+        row = live.get(fid)
+        if row is None:
+            continue
+        digest = copy.get("sha1") or f.get("sha1")
+        if (not f.get("size") or copy.get("size") != f["size"] or row.get("size") != f["size"]
+                or not row.get("name") or row["name"] not in (f["name"], renamed.get(fid))
+                or digest and (row.get("sha1") or "").upper() != digest.upper()):
+            raise ValueError(f"第 {ep} 集暂存文件名称、大小或内容已变化，停止整理")
+        available.add(ep)
+    return available
+
+
 def preview(ctx, storage):
-    present = inventory(ctx, storage)
+    try:
+        present = inventory(ctx, storage)
+    except Exception as exc:
+        if file_not_found(exc):
+            raise ValueError("目标目录不存在或无法访问（404），请重新选择季目录") from exc
+        raise
     ns = ctx.ns("storage")
     files = (ns.get("manifest") or {}).get("files") or []
     available = {f["episode"] for f in files if f.get("season") == ctx.parsed.season
@@ -108,7 +160,10 @@ def preview(ctx, storage):
     only = ctx.ns("share_selection").get("only_episodes")
     if only:
         missing.intersection_update(only)
-    return {"season": ctx.parsed.season, "present": len(present), "end": end,
+    checked = staged_pack(ctx)
+    if checked:
+        available = _live_episodes(ctx, storage, files, missing)
+    return {"live_checked": checked, "season": ctx.parsed.season, "present": len(present), "end": end,
             "missing": sorted(missing), "staged": sorted(missing & available),
             "unavailable": sorted(missing - available) if ns.get("landed") else []}
 
