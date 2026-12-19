@@ -1018,8 +1018,17 @@ class TaskOpsMixin(ServiceBase):
             raise ConflictError("网盘没有登录，无法读取分享文件列表")
         only = ctx.ns("share_selection").get("only_episodes") or []
         preview_parsed = replace(ctx.parsed, episodes=list(only)) if only else ctx.parsed
-        with self.pipeline.scope(ctx):
-            inventory = storage.share_source_inventory(preview_parsed)
+        try:
+            with self.pipeline.scope(ctx):
+                inventory = storage.share_source_inventory(preview_parsed)
+        except Exception as exc:
+            from ...providers.aliyun import AliyunAPIError
+            from ..contracts import ShareUnavailable
+            if isinstance(exc, AliyunAPIError) and exc.code == "ShareLink.Forbidden":
+                raise ConflictError("阿里云盘拒绝读取此分享（ShareLink.Forbidden）。请检查分享是否可访问，必要时更换有效分享链接；尚未发起本次转存。") from exc
+            if isinstance(exc, ShareUnavailable):
+                raise ConflictError(f"分享无法读取：{exc}。请检查或更换分享链接。") from exc
+            raise
         folders = inventory["folders"]
         files = inventory["files"]
         if not folders and not files:

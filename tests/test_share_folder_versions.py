@@ -748,6 +748,15 @@ class FolderChoiceAPITests(WebCase):
         self.addCleanup(patch_ready.stop)
         self.addCleanup(patch_share.stop)
 
+    def test_forbidden_share_returns_explanation_without_copy(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        cloud = self.app.state.pipeline.reg.get_provider("storage", "aliyun")
+        with patch.object(cloud, "_share_files", side_effect=AliyunAPIError(400, "ShareLink.Forbidden")), patch.object(cloud, "save") as save:
+            response = self.client.get(f"/api/tasks/{self.ctx.task_id}/share-folders")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("ShareLink.Forbidden", response.json()["detail"])
+        save.assert_not_called()
+
     def test_choose_dovi_and_remember_only_for_same_share(self):
         view = self.client.get(f"/api/tasks/{self.ctx.task_id}/share-folders")
         self.assertEqual(view.status_code, 200, view.text)
