@@ -1209,6 +1209,17 @@ class Pipeline:
                         repair.scan_exact_season_episodes, storage, ctx.save_dir_cid,
                         forced_range["season"], forced_range["effective_episodes"])
                 target = ctx.ns("library").get("direct_existing") or {}
+                parent_id = ctx.ns("task").get("recover_staged_from")
+                if parent_id:
+                    parent = self.store.get_task(parent_id)
+                    if (not parent or parent.state != TaskState.NEED_MANUAL
+                            or ctx.task_id not in (parent.ns("task").get("bulk_missing_children") or [])
+                            or parent.parsed.share_code != ctx.parsed.share_code
+                            or parent.parsed.season != ctx.parsed.season):
+                        raise NeedsManual("原暂存任务已变化，停止补集")
+                    with self.scope(ctx):
+                        await asyncio.to_thread(season_gaps.verify_recovery, parent, storage,
+                                                forced_range["effective_episodes"], target)
                 if inventory["drive_id"] != target.get("drive_id"):
                     raise NeedsManual("补集过程中资源库已变化")
                 with self.scope(ctx):

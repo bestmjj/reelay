@@ -39,7 +39,8 @@ def card(ctx):
         data.update(completed=result["episodes"], skipped=result["skipped"],
                     unavailable=result["unavailable"])
     elif scan and scan.get("live_checked") and scan.get("season") == ctx.parsed.season and target.get("mode") in ("exact", "series"):
-        data.update(path=target["path"], staged=scan["staged"], unavailable=scan["unavailable"])
+        data.update(stage_offline=scan.get("stage_offline"), elsewhere=scan.get("elsewhere"),
+                    path=target["path"], staged=scan["staged"], unavailable=scan["unavailable"])
     return data
 
 
@@ -99,18 +100,28 @@ def file_not_found(exc):
     return getattr(exc, "status", None) == 404 and getattr(exc, "code", None) == "NotFound.File"
 
 
+def folder_not_found(exc):
+    return file_not_found(exc) or (getattr(exc, "status", None) == 404
+                                   and getattr(exc, "code", None) == "NotFound.ParentFileId")
+
+
 def _live_episodes(ctx, storage, files, missing):
     ns = ctx.ns("storage")
     manifest = ns["manifest"]
     stage = manifest.get("staging_cid")
     if not stage or str(manifest.get("drive_id")) != str(storage.client.drive_id):
         raise ValueError("暂存清单或资源库未核验，不能自动整理")
+    drive = storage.library()
+    offline = False
+    absent = set()
+    elsewhere = set()
     try:
-        rows = list(storage.library().iterdir(str(stage)))
+        rows = list(drive.iterdir(str(stage))) if missing else []
     except Exception as exc:
-        if file_not_found(exc):
-            raise ValueError("暂存目录不存在或无法访问（404），请核对原转存目录。未重新转存") from exc
-        raise
+        if not folder_not_found(exc):
+            raise ValueError(f"读取原暂存目录失败：{exc}") from exc
+        offline = True
+        rows = []
     live = {}
     for row in rows:
         if (row.get("id") and not row.get("is_dir") and str(row.get("parent_id")) == str(stage)):
@@ -132,21 +143,35 @@ def _live_episodes(ctx, storage, files, missing):
         fid = str(copy["id"])
         row = live.get(fid)
         if row is None:
-            continue
+            # A parent listing failure is not proof that any individual file is gone.
+            try:
+                row = drive.get_attr(fid)
+            except Exception as exc:
+                if not file_not_found(exc):
+                    raise ValueError(f"第 {ep} 集原文件查询失败：{exc}") from exc
+                # Never offer a new copy over a same-name file with a different ID.
+                if not any(r.get("name") in (f["name"], renamed.get(fid)) for r in rows):
+                    absent.add(ep)
+                continue
+            if str(row.get("id")) != fid or row.get("is_dir") or not row.get("parent_id"):
+                raise ValueError(f"无法确认第 {ep} 集原文件位置")
+            if str(row["parent_id"]) != str(stage):
+                elsewhere.add(ep)
+                continue
         digest = copy.get("sha1") or f.get("sha1")
         if (not f.get("size") or copy.get("size") != f["size"] or row.get("size") != f["size"]
                 or not row.get("name") or row["name"] not in (f["name"], renamed.get(fid))
                 or digest and (row.get("sha1") or "").upper() != digest.upper()):
             raise ValueError(f"第 {ep} 集暂存文件名称、大小或内容已变化，停止整理")
         available.add(ep)
-    return available
+    return available, offline, sorted(absent - available - elsewhere), sorted(elsewhere)
 
 
 def preview(ctx, storage):
     try:
         present = inventory(ctx, storage)
     except Exception as exc:
-        if file_not_found(exc):
+        if folder_not_found(exc):
             raise ValueError("目标目录不存在或无法访问（404），请重新选择季目录") from exc
         raise
     ns = ctx.ns("storage")
@@ -161,9 +186,11 @@ def preview(ctx, storage):
     if only:
         missing.intersection_update(only)
     checked = staged_pack(ctx)
-    if checked:
-        available = _live_episodes(ctx, storage, files, missing)
-    return {"live_checked": checked, "season": ctx.parsed.season, "present": len(present), "end": end,
+    offline, absent, elsewhere = False, [], []
+    if checked and missing:
+        available, offline, absent, elsewhere = _live_episodes(ctx, storage, files, missing)
+    return {"stage_offline": offline, "absent": absent, "elsewhere": elsewhere,
+            "live_checked": checked, "season": ctx.parsed.season, "present": len(present), "end": end,
             "missing": sorted(missing), "staged": sorted(missing & available),
             "unavailable": sorted(missing - available) if ns.get("landed") else []}
 
@@ -223,3 +250,14 @@ def check_copy(ctx, present):
                 or ep in seen or ep in present or (only and ep not in only)):
             raise ValueError(f"清单集号 {ep} 重复、已存在或不属于当前范围")
         seen.add(ep)
+
+
+def verify_recovery(ctx, storage, episodes, target):
+    # Only an explicit recovery draft may use the share again.
+    if (not staged_pack(ctx) or target.get("mode") != "exact"
+            or any(target.get(k) != ctx.ns("library")["manual_destination"].get(k)
+                   for k in ("id", "drive_id", "path", "mode"))):
+        raise ValueError("原任务或目标季目录已变化，请重新扫描")
+    report = preview(ctx, storage)
+    if not episodes or not set(episodes).issubset(report["absent"]):
+        raise ValueError("仅允许补回目标目录缺失且原文件 ID 已找不到的集数，请重新扫描")

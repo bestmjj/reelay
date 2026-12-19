@@ -79,7 +79,7 @@ interface TaskMeta {
     partial_completed?: { season: number; episode: number; source_id: string; remaining: number;
       target_path?: string; target_name?: string } };
   storage?: { partial?: ITransferPartial; landed_count?: number; landed?: Array<{ id: string }> };
-  library?: { season_scan?: { live_checked?: boolean; season: number; present: number; end: number;
+  library?: { season_scan?: { stage_offline?: boolean; absent?: number[]; elsewhere?: number[]; live_checked?: boolean; season: number; present: number; end: number;
     missing: number[]; staged: number[]; unavailable: number[] };
     manual_destination?: { id: string; drive_id: string; path: string;
     mode: 'exact' | 'organized' | 'series'; provider: string } };
@@ -453,7 +453,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const forceMissingRange = async () => {
     if (!detail) return;
     const current = detail.context.parsed?.episodes ?? [];
-    const defaultValue = current.length === 1 && current[0] > 1 && current[0] <= 101
+    const lost = scan?.absent;
+    const defaultValue = lost?.length ? lost.join(',') : current.length === 1 && current[0] > 1 && current[0] <= 101
       ? `1-${current[0] - 1}` : '';
     const answer = window.prompt(
       '要补回哪些集？例如 1-13。\\n只复制最终云盘目录里实际缺少的集数（最多 100 集）。',
@@ -861,6 +862,9 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                   <p>第 {scan.season} 季 · 目录已有 {scan.present} 集</p>
                   <p>扫描时截至第 {scan.end} 集，待补 {scan.missing.join('、') || '无'}</p>
                   {useStaged && !scan.live_checked ? <p>请重新选择季目录并扫描缺集，核验实际暂存文件。</p> : useStaged ? <>
+                    {scan.stage_offline ? <p>原暂存目录无法列出（404），已逐集查询原文件 ID。</p> : null}
+                    {scan.elsewhere?.length ? <p>其他位置已有第 {scan.elsewhere.join('、')} 集，跳过。</p> : null}
+                    {scan.absent?.length ? <p>第 {scan.absent.join('、')} 集原文件 ID 已找不到。请先核对回收站，确认需要时再批量补回。</p> : null}
                     <p>扫描时已核验可补 {scan.staged.join('、') || '无'}</p>
                     <p>暂存未找到 {scan.unavailable.join('、') || '无'}</p>
                   </> : <p>转存前会复查目录和分享，只补来源中可用的缺集。</p>}

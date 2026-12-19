@@ -424,7 +424,8 @@ class TaskOpsMixin(ServiceBase):
         ctx = self._require_context(task_id)
         if "force_missing_range" not in self.task_actions(ctx):
             raise ConflictError("仅支持阿里云盘人工补集或已核验的成功任务")
-        original = ctx if ctx.state == TaskState.DONE else None
+        recovering = ctx.state == TaskState.NEED_MANUAL
+        original = ctx if recovering or ctx.state == TaskState.DONE else None
         previous_state = ctx.state
         if (not episodes or len(episodes) > 100
                 or any(type(ep) is not int or not 1 <= ep <= 2000 for ep in episodes)
@@ -434,6 +435,16 @@ class TaskOpsMixin(ServiceBase):
         if type(season) is not int or not 1 <= season <= 100:
             raise ConflictError("请先确认作品季号，再批量补集")
         requested = sorted(episodes)
+        if recovering:
+            target = ctx.ns("library")["manual_destination"]
+            if not set(requested).issubset(ctx.ns("library")["season_scan"]["absent"]):
+                raise ConflictError("只能申请扫描确认找不到原文件的集数")
+            try:
+                with self.pipeline.scope(ctx):
+                    season_gaps.verify_recovery(ctx, self.pipeline.reg.get_provider("storage", "aliyun"),
+                                                requested, target)
+            except Exception as exc:
+                raise ConflictError(str(exc)) from exc
         if original:
             # A completed task must remain DONE with its original receipt.
             # Clone only the proven share/work metadata into a new pending
@@ -447,6 +458,9 @@ class TaskOpsMixin(ServiceBase):
             ctx.save_dir_alias = original.save_dir_alias
             ctx.meta["runtime"] = copy.deepcopy(original.meta.get("runtime") or {})
             ctx.meta["tmdb"] = copy.deepcopy(original.meta.get("tmdb") or {})
+        if recovering:
+            ctx.ns("task")["recover_staged_from"] = original.task_id
+            ctx.ns("library")["manual_destination"] = copy.deepcopy(target)
         ctx.ns("task")["force_missing_range"] = {
             "season": season, "episodes": requested, "share_code": ctx.parsed.share_code,
         }
@@ -641,10 +655,10 @@ class TaskOpsMixin(ServiceBase):
                 with self.pipeline.scope(ctx):
                     library["season_scan"] = season_gaps.preview(ctx, provider_obj)
                     if (library["season_scan"].get("live_checked")
-                            and "NotFound.File" in (ctx.ns("organize").get("error") or "")):
+                            and "NotFound." in (ctx.ns("organize").get("error") or "")):
                         ctx.ns("organize").pop("error", None)
             except Exception as exc:
-                raise ConflictError(f"无法核对目标目录，未保存：{exc}") from exc
+                raise ConflictError(f"缺集扫描失败，未保存：{exc}") from exc
         if ctx.state == TaskState.NEED_MANUAL and (
                 storage.get("manifest") and storage.get("phase") != "stored"):
             # Unknown remote copy outcome: a choice is recorded but it must
@@ -855,6 +869,12 @@ class TaskOpsMixin(ServiceBase):
                 and ctx.parsed.share_code
                 and (ctx.parsed.raw_fields or {}).get("share_provider") == "aliyun"
                 and type(ctx.parsed.season) is int and 1 <= ctx.parsed.season <= 100
+                and not (self.store.disputed_transfer(ctx.task_id) or {}).get("active")):
+            out.append("force_missing_range")
+        if (state == TaskState.NEED_MANUAL and season_gaps.staged_pack(ctx)
+                and ctx.parsed.share_code and (ctx.parsed.raw_fields or {}).get("share_provider") == "aliyun"
+                and (ctx.ns("library").get("manual_destination") or {}).get("mode") == "exact"
+                and (ctx.ns("library").get("season_scan") or {}).get("absent")
                 and not (self.store.disputed_transfer(ctx.task_id) or {}).get("active")):
             out.append("force_missing_range")
         eligible_all = (

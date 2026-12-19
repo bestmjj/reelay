@@ -157,6 +157,9 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy: posting, onTog
                 <p>扫描时已核验可补 {gap.staged?.join('、') || '无'}</p>
               </> : <p>请选择《{item.title}》已有的 Season {String(item.season).padStart(2, '0')} 目录。</p>}
             </>}
+            {gap.stage_offline ? <p>原暂存目录无法列出（404），已按原文件 ID 逐集核查。</p> : null}
+            {gap.elsewhere?.length ? <p>第 {gap.elsewhere.join('、')} 集已在其他位置，未移动或重转。</p> : null}
+            {can('force_missing_range') ? <p>如需从分享补回找不到的文件，点「详情」→「批量补回缺集」。</p> : null}
             {gap.unavailable?.length ? <p>暂存未找到第 {gap.unavailable.join('、')} 集</p> : null}
             {item.organize_error && !gap.completed && !item.organize_error.includes('不在已识别集数中')
               ? <p className="text-destructive">{item.organize_error}</p> : null}

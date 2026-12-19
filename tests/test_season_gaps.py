@@ -148,10 +148,17 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.drive.iterdir("stage")), 18)
 
     async def test_disappeared_after_scan_never_substitute_same_name(self):
+        from reelay.providers.aliyun import AliyunAPIError
         self.rows["other"] = dict(self.rows.pop("copy-21"), id="other")
+        def lookup(fid):
+            if fid == "copy-21":
+                raise AliyunAPIError(404, "NotFound.File")
+            return dict(self.rows[fid])
+        self.drive.get_attr.side_effect = lookup
         org = await self.organize_gaps()
         self.assertEqual(org["gap_result"]["unavailable"], [17, 21])
         self.assertEqual(self.rows["other"]["parent_id"], "stage")
+        self.assertEqual(self.ctx.ns("library")["season_scan"]["absent"], [])
         self.assertEqual(self.drive.move.call_count, 5)
 
     def test_stage_folder_not_found(self):
@@ -164,8 +171,10 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
             return listing(cid)
 
         self.drive.iterdir.side_effect = folders
-        with self.assertRaisesRegex(ConflictError, "暂存目录不存在"):
-            self.choose()
+        self.choose()
+        scan = self.ctx.ns("library")["season_scan"]
+        self.assertTrue(scan["stage_offline"])
+        self.assertEqual(scan["staged"], list(range(21, 27)))
         self.drive.move.assert_not_called()
 
     async def test_resume_after_partial_move_and_rename(self):
@@ -189,3 +198,26 @@ class GapTests(unittest.IsolatedAsyncioTestCase):
         org = await self.organize_gaps()
         self.assertEqual(org["gap_result"]["episodes"], list(range(22, 27)))
         self.assertEqual(self.drive.rename.call_count, 6)
+
+    def test_target_parent_404_still_blocks(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        self.drive.iterdir.side_effect = AliyunAPIError(404, "NotFound.ParentFileId")
+        with self.assertRaisesRegex(ConflictError, "目标目录不存在"):
+            self.choose()
+        self.drive.move.assert_not_called()
+
+    async def test_stage_parent_404_original_ids_remain(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        listing = self.drive.iterdir.side_effect
+        def folders(cid):
+            if cid == "stage":
+                raise AliyunAPIError(404, "NotFound.ParentFileId")
+            return listing(cid)
+        self.drive.iterdir.side_effect = folders
+        self.rows["copy-22"]["parent_id"] = "elsewhere"
+        self.choose()
+        scan = self.ctx.ns("library")["season_scan"]
+        self.assertEqual(scan["elsewhere"], [22])
+        self.assertEqual(scan["absent"], [])
+        org = await self.organize_gaps()
+        self.assertEqual(org["gap_result"]["episodes"], [21, 23, 24, 25, 26])

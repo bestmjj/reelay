@@ -139,6 +139,44 @@ class OnlyE18FromCopiedSeason(WebCase):
             mocker.start()
             self.addCleanup(mocker.stop)
 
+    def test_missing_stage_keeps_receipt_and_allows_only_verified_missing_draft(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        self.ctx.parsed.episodes = [17, 18]
+        self.app.state.store.save_task(self.ctx)
+        listing, lookup = self.drive.iterdir, self.drive.get_attr
+
+        def folders(cid):
+            if cid == "stage-dir":
+                raise AliyunAPIError(404, "NotFound.ParentFileId")
+            return listing(cid)
+
+        def attr(fid):
+            if fid == "landed-18":
+                raise AliyunAPIError(404, "NotFound.File")
+            return lookup(fid)
+
+        self.drive.iterdir, self.drive.get_attr = folders, attr
+        response = self.select_target()
+        self.assertEqual(response.status_code, 200, response.text[:250])
+        scan = self.app.state.store.get_task(self.ctx.task_id).ns("library")["season_scan"]
+        self.assertEqual(scan["absent"], [18])
+        url = self.url + "/force-missing-range"
+        self.assertEqual(self.client.post(url, json={"episodes": [17]}).status_code, 409)
+        self.drive.get_attr = lookup
+        self.assertEqual(self.client.post(url, json={"episodes": [18]}).status_code, 409)
+        self.drive.get_attr = attr
+        result = self.client.post(url, json={"episodes": [18]})
+        self.assertEqual(result.status_code, 200, result.text[:250])
+        child = self.app.state.store.get_task(result.json()["task_id"])
+        self.assertEqual(child.state, TaskState.PENDING_APPROVAL)
+        self.assertEqual(child.ns("task")["recover_staged_from"], self.ctx.task_id)
+        self.assertEqual(child.parsed.episodes, [18])
+        self.assertEqual(self.client.post(url, json={"episodes": [18]}).status_code, 409)
+        parent = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(parent.ns("storage"), self.ctx.ns("storage"))
+        self.assertEqual(parent.state, TaskState.NEED_MANUAL)
+        self.assertFalse(self.drive.writes)
+
     def queue_e18(self):
         response = self.client.post(self.url + "/organize-single-episode", json={
             "existing_folder_id": "season-dir", "existing_drive_id": "drive-resource",

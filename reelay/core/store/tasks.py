@@ -107,8 +107,13 @@ class TaskRepository:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             latest = self.get_task(original.task_id)
-            if not latest or latest.state != TaskState.DONE or not (latest.result or {}).get("storage_verified"):
-                raise ValueError("原成功任务已经变化，请刷新并重新核对")
+            recovery = draft.ns("task").get("recover_staged_from")
+            required = TaskState.NEED_MANUAL if recovery else TaskState.DONE
+            if not latest or latest.state != required or not (latest.result or {}).get("storage_verified"):
+                raise ValueError("原任务已经变化，请刷新并重新核对")
+            if recovery and (recovery != original.task_id or latest.meta.get("library") != original.meta.get("library")
+                             or latest.meta.get("storage") != original.meta.get("storage")):
+                raise ValueError("原转存记录或目标已变化，请重新扫描")
             children = list(latest.ns("task").get("bulk_missing_children") or [])
             for child_id in children:
                 existing = self.get_task(child_id)
@@ -116,7 +121,7 @@ class TaskRepository:
                         TaskState.DONE, TaskState.SKIPPED, TaskState.REJECTED):
                     raise ValueError("已有批量/全部转存任务正在处理，请先处理，避免重复复制")
             latest.ns("task")["bulk_missing_children"] = [*children, draft.task_id]
-            latest.log(f"仅创建独立人工转存草稿 {draft.task_id}；原成功回执、状态和去重记录不变")
+            latest.log(f"仅创建独立人工转存草稿 {draft.task_id}；原转存回执、状态和去重记录不变")
             self._write_task(latest)
             self._write_task(draft)
 
