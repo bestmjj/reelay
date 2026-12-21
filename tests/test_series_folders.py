@@ -60,6 +60,32 @@ class SeriesFamilyTests(unittest.TestCase):
         ])
         self.assertIsNone(found["root"])
         self.assertEqual(found["suspicious"], ["武动乾坤"])
+        self.assertIsNone(choose_existing_root("吞噬星空", [
+            {"id": "show", "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+        ])["root"])
+        self.assertIsNone(choose_existing_root("吞噬星空 (2019)", [
+            {"id": "show", "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+        ])["root"])
+
+    def test_later_yearly_batch_reuses_unique_same_title_root(self):
+        found = choose_existing_root("吞噬星空 (2026)", [
+            {"id": "show", "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+            {"id": "compilation", "name": "吞噬星空 合集篇 (2023)", "is_dir": True},
+            {"id": "other", "name": "凡人修仙传 (2020)", "is_dir": True},
+        ])
+        self.assertEqual(found["root"]["id"], "show")
+        self.assertEqual(found["suspicious"], [])
+        # Conflicting TMDB IDs and competing same-title roots stay manual.
+        conflict = choose_existing_root("吞噬星空 (2026) [tmdbid=999999]", [
+            {"id": "show", "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+        ])
+        self.assertIsNone(conflict["root"])
+        ambiguous = choose_existing_root("吞噬星空 (2026)", [
+            {"id": "a", "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+            {"id": "b", "name": "吞噬星空 (2021) [tmdbid=101172]", "is_dir": True},
+        ])
+        self.assertIsNone(ambiguous["root"])
+        self.assertEqual(len(ambiguous["suspicious"]), 2)
 
     def test_only_scans_immediate_named_media_category(self):
         class FS:
@@ -132,6 +158,48 @@ class SeriesOnlyPlanTests(unittest.IsolatedAsyncioTestCase):
         await Organizer().prepare(ctx)
         plan = ctx.ns("organize")["plan"]
         self.assertEqual([p["target_dir"] for p in plan], ["Season 04"] * 6)
+
+    async def test_auto_reused_later_yearly_batch_lands_in_existing_show_season(self):
+        ctx = PipelineContext(RawMessage("@source", "yearly-255", "吞噬星空 第255集"))
+        ctx.parsed = ParsedResource(
+            is_media=True, title="吞噬星空", year=2026, media_type="anime",
+            season=1, episodes=[255],
+        )
+        ctx.save_dir_cid = "show-2020"
+        ctx.ns("storage")["landed"] = [{
+            "id": "copy255", "name": "吞噬星空.S01E255.mp4", "size": 1607097481,
+        }]
+        ctx.ns("library")["direct_existing"] = {
+            "id": "show-2020", "path": "/影视/动漫/Dad/国产动漫/吞噬星空 (2020) [tmdbid=101172]",
+            "mode": "series", "provider": "aliyun", "auto_reused": True,
+            "title": "吞噬星空", "media_type": "anime", "season": 1,
+            "pairs": [[1, 255]], "share_code": "tqR2B6EToEr",
+        }
+        await Organizer().prepare(ctx)
+        plan = ctx.ns("organize")["plan"]
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0]["target_dir"], "Season 01")
+        self.assertIn("S01E255", plan[0]["target_name"])
+        self.assertNotIn("吞噬星空 (2026)", plan[0]["target_dir"])
+
+    async def test_auto_reused_older_batch_year_is_still_rejected(self):
+        ctx = PipelineContext(RawMessage("@source", "yearly-old", "吞噬星空 第255集"))
+        ctx.parsed = ParsedResource(
+            is_media=True, title="吞噬星空", year=2019, media_type="anime",
+            season=1, episodes=[255],
+        )
+        ctx.save_dir_cid = "show-2020"
+        ctx.ns("storage")["landed"] = [{
+            "id": "copy255", "name": "吞噬星空.S01E255.mp4", "size": 1607097481,
+        }]
+        ctx.ns("library")["direct_existing"] = {
+            "id": "show-2020", "path": "/影视/动漫/Dad/国产动漫/吞噬星空 (2020) [tmdbid=101172]",
+            "mode": "series", "provider": "aliyun", "auto_reused": True,
+            "title": "吞噬星空", "media_type": "anime", "season": 1,
+            "pairs": [[1, 255]], "share_code": "tqR2B6EToEr",
+        }
+        with self.assertRaisesRegex(ValueError, "年份不一致"):
+            await Organizer().prepare(ctx)
 
     async def test_wrong_show_folder_is_rejected_before_move(self):
         ctx = PipelineContext(RawMessage("@source", "wrong-root", "仙逆"))

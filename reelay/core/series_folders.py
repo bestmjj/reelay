@@ -2,8 +2,11 @@
 
 A later yearly batch may have a 2026 release year but belong to a TV show
 whose TMDB first air year is 2020/2023. A candidate directory is NOT proof of
-identity: callers must ask the user to choose an existing final folder, never
-silently merge, delete or rewrite any cloud files.
+identity: only an exact normalized canonical title, known years where the new
+batch year is *later* than the existing root year, and a unique candidate may
+be reused automatically. Anything ambiguous (year unknown, older/equal-year
+rematch, different TMDB ID, competing same-title roots) requires the user to
+choose an existing final folder. Never delete or rewrite any cloud files.
 """
 from __future__ import annotations
 
@@ -103,9 +106,11 @@ def choose_existing_root(intended: str, entries: Iterable[dict]) -> dict:
     """Choose one existing series root only when identity is defensible.
 
     Prefer equal TMDB IDs. Without both IDs, allow an exact normalized
-    canonical name AND equal known first-air year. Everything else requires
-    human review; a short name, bare numeric suffix, or arc subtitle never
-    gets an automatic merge. Returned cloud IDs are read-only references.
+    canonical name AND either an equal known year or a *later* yearly batch
+    year (e.g. 2026 batch for a 2020 ongoing show folder). An unknown year,
+    a batch year not after the folder year, or a short name/subtitle/bare
+    suffix never gets an automatic merge. Competing same-title roots require
+    human review. Returned cloud IDs are read-only references.
     """
     rows = [row for row in entries if row.get("is_dir") and row.get("name")]
     names = [row["name"] for row in rows]
@@ -121,7 +126,9 @@ def choose_existing_root(intended: str, entries: Iterable[dict]) -> dict:
         same_id = bool(target_id and rid and target_id == rid)
         compatible_id = not (target_id and rid and target_id != rid)
         exact_year = bool(target_year and yr and target_year == yr)
-        if same_id or (compatible_id and target_name and normalized == target_name and exact_year):
+        later_batch = bool(target_year and yr and target_year > yr)
+        if same_id or (compatible_id and target_name and normalized == target_name
+                       and (exact_year or later_batch)):
             strong.append(row)
     suspicious = suspicious_siblings(intended, names)
     if len(strong) == 1:

@@ -472,14 +472,26 @@ class Organizer(_MediaLibrary):
             # Explicitly chosen numbered sequel: the batch year can differ
             # from first air year. Never relax automatic matching or ID checks.
             manual = ctx.ns("library").get("manual_destination") or {}
-            later_batch = (
-                existing_id and not work_id and existing_title == ctx.parsed.title
-                and ctx.parsed.media_type in ("tv", "anime") and (ctx.parsed.season or 0) > 1
-                and existing_year and ctx.parsed.year and existing_year < ctx.parsed.year
-                and not destination.get("auto_reused") and manual.get("mode") == "series"
+            auto_later_batch = (
+                destination.get("auto_reused")
+                and destination.get("title") == ctx.parsed.title
+                and destination.get("media_type") == ctx.parsed.media_type
+                and tmdb.normalize(existing_title) == tmdb.normalize(ctx.parsed.title)
+            )
+            manual_later_batch = (
+                not destination.get("auto_reused")
+                and existing_title == ctx.parsed.title
+                and existing_id and not work_id
+                and (ctx.parsed.season or 0) > 1
+                and manual.get("mode") == "series"
                 and manual.get("id") and manual.get("drive_id")
                 and all(manual.get(k) == destination.get(k)
                         for k in ("id", "drive_id", "path", "provider"))
+            )
+            later_batch = (
+                ctx.parsed.media_type in ("tv", "anime")
+                and existing_year and ctx.parsed.year and existing_year < ctx.parsed.year
+                and (manual_later_batch or auto_later_batch)
             )
             if (existing_year and ctx.parsed.year and existing_year != ctx.parsed.year
                     and not same_id and not later_batch):
