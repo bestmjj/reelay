@@ -757,6 +757,40 @@ class FolderChoiceAPITests(WebCase):
         self.assertIn("ShareLink.Forbidden", response.json()["detail"])
         save.assert_not_called()
 
+    def test_share_choice_reuses_verified_preview_without_extra_listing(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        cloud = self.app.state.pipeline.reg.get_provider("storage", "aliyun")
+        calls = []
+
+        def listing(task, include_dirs=False):
+            calls.append(task.parsed.share_code)
+            if len(calls) > 2:
+                raise AliyunAPIError(429, "BlockException")
+            return two_versions()
+
+        with patch.object(cloud, "_share_files", side_effect=listing):
+            folder = self.client.post(f"/api/tasks/{self.ctx.task_id}/share-folder",
+                                      json={"folder_id": "dovi-folder", "remember": False})
+            self.assertEqual(folder.status_code, 200, folder.text)
+            self.assertEqual(folder.json()["selected_folder_id"], "dovi-folder")
+            self.assertEqual(len(calls), 1, "saving a folder must not re-list the whole share")
+            file_choice = self.client.post(f"/api/tasks/{self.ctx.task_id}/share-file",
+                                           json={"file_id": "dovi-folder-14"})
+            self.assertEqual(file_choice.status_code, 200, file_choice.text)
+            self.assertEqual(file_choice.json()["selected_file_id"], "dovi-folder-14")
+            self.assertEqual(len(calls), 2, "file choice scans once and reuses its own preview")
+
+    def test_rate_limited_share_listing_returns_conflict_not_server_error(self):
+        from reelay.providers.aliyun import AliyunAPIError
+        cloud = self.app.state.pipeline.reg.get_provider("storage", "aliyun")
+        with patch.object(cloud, "_share_files",
+                          side_effect=AliyunAPIError(429, "BlockException")):
+            response = self.client.get(f"/api/tasks/{self.ctx.task_id}/share-folders")
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("BlockException", response.json()["detail"])
+        snapshot = self.app.state.store.get_task(self.ctx.task_id)
+        self.assertEqual(snapshot.ns("share_selection"), {})
+
     def test_choose_dovi_and_remember_only_for_same_share(self):
         view = self.client.get(f"/api/tasks/{self.ctx.task_id}/share-folders")
         self.assertEqual(view.status_code, 200, view.text)

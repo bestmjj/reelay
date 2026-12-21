@@ -1061,6 +1061,9 @@ class TaskOpsMixin(ServiceBase):
             from ..contracts import ShareUnavailable
             if isinstance(exc, AliyunAPIError) and exc.code == "ShareLink.Forbidden":
                 raise ConflictError("阿里云盘拒绝读取此分享（ShareLink.Forbidden）。请检查分享是否可访问，必要时更换有效分享链接；尚未发起本次转存。") from exc
+            if isinstance(exc, AliyunAPIError) and (
+                    exc.status == 429 or "Block" in exc.code or "TooMany" in exc.code):
+                raise ConflictError("阿里云盘暂时限制读取该分享（BlockException，HTTP 429），请稍等片刻再试；尚未发起本次转存。") from exc
             if isinstance(exc, ShareUnavailable):
                 raise ConflictError(f"分享无法读取：{exc}。请检查或更换分享链接。") from exc
             raise
@@ -1121,6 +1124,7 @@ class TaskOpsMixin(ServiceBase):
         else:
             ctx.log(f"人工选择分享版本「{folder['path']}」，只从所选文件夹取文件；其他版本不参与转存")
         self._update(ctx, expected=previous)
+        saved = bool(preview.get("saved_preference"))
         if remember and not ctx.ns("task").get("force_copy_all"):
             # A one-time full copy must not persist its release-version choice
             # as a default for future automatic subscription episodes.
@@ -1128,7 +1132,14 @@ class TaskOpsMixin(ServiceBase):
             choices = self.store.state_get("share_folder_preferences", "items", {}) or {}
             choices[key] = {"folder_id": folder_id, "path": folder["path"]}
             self.store.state_set("share_folder_preferences", "items", choices)
-        return self.share_folders(task_id)
+            saved = True
+        # The selection is already durable and the share listing above is the
+        # verified snapshot the user chose from. Re-listing the whole share
+        # here doubles upstream requests (and fails with BlockException/429 on
+        # large shares) after the choice was actually saved.
+        return {"folders": preview["folders"], "files": preview["files"],
+                "selected_file_id": None, "selected_folder_id": folder_id,
+                "saved_preference": saved, "provider": provider}
 
     def choose_share_file(self, task_id: str, file_id: str) -> dict[str, Any]:
         """Pin a single source file ID; NEVER initiate a remote transfer.
@@ -1163,7 +1174,7 @@ class TaskOpsMixin(ServiceBase):
         ctx.log(f"人工选择精确分享源文件：{selected['path']}/{selected['name']}，"
                 f"大小 {selected['size']} 字节；正式转存前会重新核验文件 ID")
         self._update(ctx, expected=ctx.state)
-        return self.share_folders(task_id)
+        return {**preview, "selected_file_id": file_id, "selected_folder_id": None}
 
     async def bulk(self, action: str, task_ids: list[str], *, save_dir_alias: str | None = None) -> list[dict[str, Any]]:
         """逐条批准 / 忽略 / 重试 / 重新识别，一条失败不影响其余（管理台、控制 Bot 与 MCP 共用）。
