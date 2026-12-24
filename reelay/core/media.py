@@ -62,10 +62,11 @@ _EP_RE = re.compile(r'(?i)(?<![a-z0-9])EP?[ ._\-]?(\d{1,4})(?![0-9])|第\s*(\d{1
 _ANIME_EP_RE = re.compile(r'(?i)[\s_]-[\s_]*(\d{1,3})(?:v\d)?(?=[\s_\[(.]|$)|\[(\d{1,3})(?:v\d)?\]')
 # 年份与分辨率不会是集号
 _NOT_EPISODE = {480, 576, 720, 1080, 2160}
-# Strict short episode number followed by a quality label, e.g. "106 4K.mp4".
-# Reject years and arbitrary filenames; the full basename must match.
+# Strict short episode number followed by a quality label, e.g. "106 4K.mp4"
+# or a revised release "08 V2.4K.mp4". Reject years and arbitrary filenames;
+# the full basename must match.
 _NUMBER_QUALITY_RE = re.compile(
-    r'(?i)^\s*(\d{1,3})[ ._-]+(?:4K|UHD|2160p|1080p|720p|FHD)'
+    r'(?i)^\s*(\d{1,3})(?:[ ._-]*v\d+)?[ ._-]+(?:4K|UHD|2160p|1080p|720p|FHD)'
     r'(?:[ ._-]+(?:HDR10\+?|HDR|DV|HEVC|H\.?265|X265|H\.?264|X264|WEB-DL|WEBDL))*\s*$'
 )
 

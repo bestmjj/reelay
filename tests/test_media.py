@@ -26,6 +26,10 @@ class EpisodeOfTest(unittest.TestCase):
             "106.2160p.mkv": (None, 106),
             "106 - 4K HDR.mp4": (None, 106),
             "106_1080p_HEVC.mp4": (None, 106),
+            "08 V2.4K.mp4": (None, 8),
+            "08v2 4K.mp4": (None, 8),
+            "08 V2 2160p.mkv": (None, 8),
+            "106 V3 - 4K HDR.mp4": (None, 106),
         }
         for name, expected in cases.items():
             with self.subTest(name=name):
@@ -34,7 +38,8 @@ class EpisodeOfTest(unittest.TestCase):
     def test_years_and_resolutions_are_not_episodes(self):
         for name in ("House.1080p.03.mkv", "Movie.2023.2160p.mkv", "2021.mkv", "1080.mkv",
                      "Movie.mkv", "2024 4K.mp4", "1080p.mp4", "Season 4K.mp4",
-                     "41 travel 4K.mp4", "4K HDR.mp4", "42 4K movie.mp4"):
+                     "41 travel 4K.mp4", "4K HDR.mp4", "42 4K movie.mp4",
+                     "08 V2 4K movie.mp4", "V2 4K.mp4"):
             with self.subTest(name=name):
                 self.assertIsNone(episode_of(name)[1])
 
