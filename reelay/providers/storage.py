@@ -283,6 +283,41 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                       for item in video_items if is_video(item.get("name", "")))
     if only_episodes and has_variety:
         raise NeedsManual("综艺具有上/下/加更等独立版本，不支持普通剧集的指定补集模式")
+    # Long-running anime can keep one continuous episode numbering across
+    # seasons ("沧元图3" S03E109 is library S01E109 when Season 01 already
+    # holds E70-E108). Only remap when the user-chosen target season already
+    # contains episodes overlapping this source season group, the share has
+    # no files marked with the target season itself, and the requested
+    # episode exists in that single overlapping group. Ambiguous or empty
+    # targets stay fail-closed.
+    remap_to_target: set[int] = set()
+    if episodic and not has_variety and parsed.season is not None:
+        target_present = {ep for s, ep in stored_pairs if s == parsed.season}
+        source_seasons: dict[int, set[int]] = {}
+        has_target_season = False
+        for item in video_items:
+            name = item.get("name", "")
+            if not is_video(name) or is_extra(name):
+                continue
+            file_season, ep = episode_of(name)
+            if ep is None:
+                continue
+            folder_season = season_of(item.get("share_path") or "")
+            if (file_season is not None and folder_season is not None
+                    and file_season != folder_season):
+                continue
+            source_season = file_season if file_season is not None else folder_season
+            if source_season is None:
+                continue
+            if source_season == parsed.season:
+                has_target_season = True
+            source_seasons.setdefault(source_season, set()).add(ep)
+        requested_eps = set(only_episodes or parsed.episodes or [])
+        if target_present and not has_target_season and requested_eps:
+            overlapping = [s for s, eps in source_seasons.items() if eps & target_present]
+            if (len(overlapping) == 1
+                    and requested_eps & source_seasons[overlapping[0]]):
+                remap_to_target.add(overlapping[0])
     if episodic and not has_variety and (stored_pairs or requested):
         remaining = []
         for item in video_items:
@@ -297,6 +332,8 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 remaining.append(item)  # cannot infer or silently suppress it
                 continue
             season = file_season or folder_season or parsed.season or 1
+            if season in remap_to_target:
+                season = parsed.season
             pair = (season, ep)
             if requested and ep not in requested:
                 continue  # unrelated known historical episode in a latest-only share
@@ -409,6 +446,8 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 raise NeedsManual(f'方案的季号与文件名不一致：{name}')
             file_season = file_season if file_season is not None else hint_season
             ep = hint_ep
+        if file_season in remap_to_target:
+            file_season = parsed.season
         detected.append((x, file_season, ep))
     unknown = [x.get('name', '') for x, _, ep in detected if ep is None]
     if unknown:
