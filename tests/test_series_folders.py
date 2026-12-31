@@ -9,6 +9,7 @@ from reelay.core.series_folders import (
     choose_existing_root, inspect_series_parent, seasonal_base, suspicious_siblings,
 )
 from reelay.plugins.organizer import Organizer
+from tests.fakes import PipelineCase
 
 
 class SeriesFamilyTests(unittest.TestCase):
@@ -217,6 +218,83 @@ class SeriesOnlyPlanTests(unittest.IsolatedAsyncioTestCase):
         }
         with self.assertRaisesRegex(ValueError, "TMDB ID"):
             await Organizer().prepare(ctx)
+
+
+class ExpandedShareBindingTests(PipelineCase):
+    """Share-listing expansion must not invalidate the folder chosen for the batch."""
+
+    PATH = "/影视/动漫/Dad/国产动漫/逆天邪神 (2023) [tmdbid=235643]/Season 01"
+
+    def _ctx(self, *, auto_reused=True, pairs=None):
+        from reelay.core.contracts import PipelineContext, ParsedResource, RawMessage
+        ctx = PipelineContext(RawMessage("@source", "xintian-196", "逆天邪神 更新至40集"))
+        ctx.parsed = ParsedResource(
+            is_media=True, title="逆天邪神", year=2026, media_type="anime",
+            season=1, episodes=[32, 33, 34, 37, 40], share_code="kr9SdUEBTHc",
+            raw_fields={"share_provider": "aliyun"},
+        )
+        ctx.source_rule = {"storage": "aliyun", "save_to": "默认", "episodes_from": "share"}
+        existing = {
+            "id": "show-root", "drive_id": "d", "path": self.PATH, "title": "逆天邪神",
+            "media_type": "anime", "season": 1,
+            "pairs": pairs if pairs is not None else [[1, 40]],
+            "share_code": "kr9SdUEBTHc", "provider": "aliyun", "mode": "series",
+        }
+        if auto_reused:
+            existing["auto_reused"] = True
+        ctx.ns("library")["direct_existing"] = existing
+        return ctx
+
+    def _resolve(self, ctx):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        pipeline = self.pipeline({"save_dirs": {"默认": "1"}, "defaults": {"save_to": "默认"}})
+        storage = SimpleNamespace(
+            client=SimpleNamespace(drive_id="d"),
+            library=lambda: SimpleNamespace(get_attr=lambda fid: {"id": fid, "is_dir": True}),
+            dir_path=lambda fid: self.PATH,
+        )
+        with patch.object(pipeline.reg, "get_provider", return_value=storage):
+            pipeline._resolve_directory(ctx)
+        return pipeline
+
+    def test_auto_reused_folder_follows_share_expanded_pairs(self):
+        ctx = self._ctx(auto_reused=True, pairs=[[1, 40]])
+        self._resolve(ctx)
+        self.assertEqual(ctx.save_dir_cid, "show-root")
+        self.assertEqual(ctx.ns("library")["direct_existing"]["pairs"],
+                         [[1, 32], [1, 33], [1, 34], [1, 37], [1, 40]])
+
+    def test_manual_folder_stale_pairs_are_still_rejected(self):
+        ctx = self._ctx(auto_reused=False, pairs=[[1, 40]])
+        with self.assertRaisesRegex(ValueError, "身份发生变化"):
+            self._resolve(ctx)
+
+    def test_auto_reused_folder_with_unrelated_pairs_is_rejected(self):
+        ctx = self._ctx(auto_reused=True, pairs=[[1, 39]])
+        with self.assertRaisesRegex(ValueError, "身份发生变化"):
+            self._resolve(ctx)
+
+    def test_adopt_manifest_syncs_bound_folder_pairs(self):
+        from reelay.core.contracts import PipelineContext, ParsedResource, RawMessage
+        from reelay.core.pipeline import Pipeline
+        ctx = PipelineContext(RawMessage("@source", "adopt", "逆天邪神 更新至40集"))
+        ctx.parsed = ParsedResource(
+            is_media=True, title="逆天邪神", media_type="anime", season=1,
+            episodes=[40], share_code="kr9SdUEBTHc",
+        )
+        ctx.ns("library")["direct_existing"] = {
+            "id": "show-root", "title": "逆天邪神", "media_type": "anime",
+            "season": 1, "pairs": [[1, 40]], "share_code": "kr9SdUEBTHc",
+            "auto_reused": True, "mode": "series",
+        }
+        Pipeline._adopt_manifest(ctx, {
+            "season": 1, "episodes": [32, 33, 34, 37, 40],
+            "pairs": [[1, 32], [1, 33], [1, 34], [1, 37], [1, 40]],
+        })
+        self.assertEqual(ctx.parsed.episodes, [32, 33, 34, 37, 40])
+        self.assertEqual(ctx.ns("library")["direct_existing"]["pairs"],
+                         [[1, 32], [1, 33], [1, 34], [1, 37], [1, 40]])
 
 
 if __name__ == "__main__":

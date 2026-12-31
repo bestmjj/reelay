@@ -616,12 +616,28 @@ class Pipeline:
             mode = existing.get("mode", "existing")
             if mode not in ("existing", "exact", "organized", "series", "repair"):
                 raise ValueError("保存方式发生变化，需要重新确认目标目录")
+            current_pairs = [list(pair) for pair in ctx.episode_pairs()]
+            bound_pairs = existing.get("pairs")
+            if (bound_pairs is not None and not ctx.ns("task").get("force_copy_all")
+                    and current_pairs != bound_pairs and existing.get("auto_reused")
+                    and ctx.parsed
+                    and existing.get("title") == ctx.parsed.title
+                    and existing.get("media_type") in (None, ctx.parsed.media_type)
+                    and existing.get("share_code") == ctx.parsed.share_code
+                    and bound_pairs
+                    and {tuple(pair) for pair in bound_pairs} < {tuple(pair) for pair in current_pairs}):
+                # Share listing expanded the declared episodes. A system
+                # auto-reused folder recorded only the pre-expansion pairs;
+                # accept the strict superset under the same work and share.
+                existing["pairs"] = current_pairs
+                existing["season"] = ctx.parsed.season
+                bound_pairs = current_pairs
             if (not ctx.parsed or ctx.parsed.title != existing.get("title")
                     or (existing.get("media_type") is not None
                         and ctx.parsed.media_type != existing["media_type"])
-                    or (existing.get("pairs") is not None
+                    or (bound_pairs is not None
                         and not ctx.ns("task").get("force_copy_all")
-                        and [list(p) for p in ctx.episode_pairs()] != existing["pairs"])
+                        and current_pairs != bound_pairs)
                     or (existing.get("share_code") is not None
                         and ctx.parsed.share_code != existing["share_code"])
                     or (mode == "existing" and
@@ -1459,6 +1475,18 @@ class Pipeline:
                 identity["pairs"] = [list(pair) for pair in manifest["pairs"]]
             if manifest.get("variety_parts"):
                 identity["variety_parts"] = [dict(row) for row in manifest["variety_parts"]]
+        # The chosen target folder was bound to the episodes declared before
+        # the real share listing expanded this batch. Keep that binding in
+        # step with the authoritative manifest; otherwise a later organize-only
+        # retry rejects its own folder as a changed work/season identity.
+        existing = ctx.ns("library").get("direct_existing")
+        if (isinstance(existing, dict) and manifest.get("pairs")
+                and existing.get("title") == p.title
+                and existing.get("media_type") in (None, p.media_type)
+                and existing.get("share_code") in (None, ctx.parsed.share_code)
+                and existing.get("pairs") is not None):
+            existing["pairs"] = [list(pair) for pair in manifest["pairs"]]
+            existing["season"] = p.season
 
     async def _recheck_repair(self, ctx: PipelineContext, storage) -> None:
         """Fail closed if any old file came back before a repair cloud write."""
