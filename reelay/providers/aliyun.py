@@ -104,7 +104,10 @@ class AliyunClient:
         try:
             with urlopen(req, timeout=25) as response:
                 status = response.status
-                result = json.loads(response.read())
+                raw = response.read()
+                # Some mutating endpoints (e.g. recyclebin/trash) return an
+                # empty 2xx body; that is success, not malformed JSON.
+                result = json.loads(raw) if raw.strip() else {}
         except HTTPError as exc:
             try:
                 result = json.loads(exc.read())

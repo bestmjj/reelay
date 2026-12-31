@@ -51,6 +51,25 @@ class FakeClient:
 
 
 class AliyunTests(unittest.TestCase):
+    def test_empty_success_body_is_treated_as_empty_json(self):
+        class Response:
+            status = 200
+            def __init__(self, body):
+                self.body = body
+            def read(self):
+                return self.body
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+        for body in (b"", b"  \n"):
+            with self.subTest(body=body), patch(
+                    "reelay.providers.aliyun.urlopen", return_value=Response(body)):
+                self.assertEqual(AliyunClient._send("https://example.invalid", {}), {})
+        with patch("reelay.providers.aliyun.urlopen",
+                   return_value=Response(b'{"ok": true}')):
+            self.assertEqual(AliyunClient._send("https://example.invalid", {}), {"ok": True})
+
     def test_dedup_keys_distinguish_backup_root_from_resource_root(self):
         storage = AliyunStorage()
         storage.client = FakeClient()
