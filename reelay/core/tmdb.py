@@ -104,11 +104,19 @@ def candidate_year(candidate: dict) -> int | None:
     return int(date[:4]) if date[:4].isdigit() else None
 
 
-def score(query: str, year: int | None, candidate: dict) -> tuple[float, bool]:
-    """返回 (综合分, 是否可接受)。年份差超过 1 年直接不接受。"""
+def score(query: str, year: int | None, candidate: dict, *,
+          season_years: set[int] | None = None) -> tuple[float, bool]:
+    """返回 (综合分, 是否可接受)。
+
+    年份差超过 1 年直接不接受；例外：剧集条目（``season_years`` 为其各季开播年份）确有一季与资源年份
+    相差不超过 1 年（老剧出新一季），且标题达到 ``ACCEPT_SCORE`` 时视为年份吻合。
+    """
     similarity = title_similarity(query, candidate)
     found = candidate_year(candidate)
     if year and found and abs(year - found) > 1:
+        seasonal = bool(season_years) and any(abs(year - other) <= 1 for other in season_years)
+        if seasonal and similarity >= ACCEPT_SCORE:
+            return similarity + 0.1, True
         return similarity - 0.5, False
     exact_year = bool(year and found == year)
     accepted = similarity >= ACCEPT_SCORE or (exact_year and similarity >= ACCEPT_SCORE_YEAR)
@@ -129,19 +137,46 @@ def search(kind: str, title: str, year: int | None, *, language: str, timeout: f
     return _cached(("search", kind, normalize(title), year, language), load)
 
 
+def season_air_dates(tv_id: int, *, language: str, timeout: float) -> list[tuple[int, int]]:
+    """剧集各季的 (季号, 开播年份)；查不到或出错时返回空列表，不阻断匹配。"""
+    try:
+        seasons = tv_details(int(tv_id), language=language, timeout=timeout).get("seasons") or []
+    except Exception:  # noqa: BLE001 - 季列表只是补充信号
+        return []
+    result = []
+    for item in seasons:
+        date = str(item.get("air_date") or "")
+        number = item.get("season")
+        if date[:4].isdigit() and type(number) is int and number > 0:
+            result.append((number, int(date[:4])))
+    return result
+
+
 def best_match(kind: str, title: str, year: int | None, *, language: str,
                timeout: float) -> tuple[dict | None, list[dict]]:
     """返回 (可接受的最佳候选或 None, 前 3 个候选摘要)。"""
     ranked = []
     for index, candidate in enumerate(search(kind, title, year, language=language, timeout=timeout)):
         value, accepted = score(title, year, candidate)
-        ranked.append((value, -index, accepted, candidate))
+        seasonal: tuple[int, int] | None = None
+        if not accepted and kind == "tv" and year:
+            found = candidate_year(candidate)
+            if found and abs(year - found) > 1 and title_similarity(title, candidate) >= ACCEPT_SCORE:
+                # 老剧出新一季：资源年份对不上首播年，但该剧确有某一季在这一年前后开播。
+                seasons = season_air_dates(candidate.get("id"), language=language, timeout=timeout)
+                value, accepted = score(title, year, candidate, season_years={y for _, y in seasons})
+                if accepted:
+                    seasonal = min(seasons, key=lambda pair: abs(pair[1] - year))
+        ranked.append((value, -index, accepted, candidate, seasonal))
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     summary = [{"id": c.get("id"), "title": c.get("title") or c.get("name"),
-                "year": candidate_year(c), "score": round(v, 2)} for v, _, _, c in ranked[:3]]
-    for value, _, accepted, candidate in ranked:
+                "year": candidate_year(c), "score": round(v, 2)} for v, _, _, c, _ in ranked[:3]]
+    for value, _, accepted, candidate, seasonal in ranked:
         if accepted:
-            return {**candidate, "_kind": kind, "_score": round(value, 2)}, summary
+            hit = {**candidate, "_kind": kind, "_score": round(value, 2)}
+            if seasonal:
+                hit["_season_match"] = {"season": seasonal[0], "year": seasonal[1]}
+            return hit, summary
         break  # 只看最高分；最高分不可接受时不退而求其次
     return None, summary
 

@@ -177,6 +177,54 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ctx.parsed.genre_ids, ctx.parsed.origin_country), ([878], ["CN"]))
         self.assertTrue(ctx.ns("tmdb")["matched"])
 
+    # ---- 老剧出新一季：资源年份对不上首播年，但该剧确有某一季在这一年开播 ---- #
+    TV_RESULTS = [{"id": 87007, "name": "武动乾坤", "first_air_date": "2019-01-27"},
+                  {"id": 73078, "name": "武动乾坤", "first_air_date": "2018-08-07"}]
+    TV_SEASONS = [{"season": 1, "air_date": "2019-01-27"}, {"season": 6, "air_date": "2025-11-20"},
+                  {"season": 7, "air_date": "2026-11-29"}]
+
+    def test_tv_candidate_with_season_in_resource_year_is_accepted(self):
+        def tv_details(tv_id, **kwargs):
+            # 同名真人剧（73078）没有 2026 年播出的季，不能被一起放行
+            if tv_id == 87007:
+                return {"seasons": self.TV_SEASONS}
+            return {"seasons": [{"season": 1, "air_date": "2018-08-07"}]}
+
+        with patch.object(tmdb, "_request", return_value={"results": self.TV_RESULTS}), \
+                patch.object(tmdb, "tv_details", side_effect=tv_details):
+            hit, _ = tmdb.best_match("tv", "武动乾坤", 2026, language="zh-CN", timeout=1)
+        self.assertEqual(hit["id"], 87007)
+        self.assertEqual(hit["_season_match"], {"season": 7, "year": 2026})
+        self.assertAlmostEqual(hit["_score"], 1.1)
+
+    def test_tv_candidate_without_matching_season_is_still_rejected(self):
+        seasons = [{"season": 1, "air_date": "2019-01-27"}, {"season": 2, "air_date": "2020-07-12"}]
+        with patch.object(tmdb, "_request", return_value={"results": self.TV_RESULTS}), \
+                patch.object(tmdb, "tv_details", return_value={"seasons": seasons}) as detail:
+            self.assertIsNone(tmdb.best_match("tv", "武动乾坤", 2026, language="zh-CN", timeout=1)[0])
+        self.assertTrue(detail.called)
+
+    def test_movie_never_uses_season_air_years(self):
+        with patch.object(tmdb, "_request", return_value={"results": self.TV_RESULTS}), \
+                patch.object(tmdb, "tv_details", return_value={"seasons": self.TV_SEASONS}) as detail:
+            self.assertIsNone(tmdb.best_match("movie", "武动乾坤", 2026, language="zh-CN", timeout=1)[0])
+        self.assertFalse(detail.called)
+
+    async def test_season_year_match_is_logged_and_fills_canonical_year(self):
+        ctx = message()
+        ctx.parsed = ParsedResource(is_media=True, title="武动乾坤", year=2026, season=7,
+                                    media_type="anime", episodes=[8], share_code="abc123")
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "_request", return_value={"results": self.TV_RESULTS}), \
+                patch.object(tmdb, "tv_details", return_value={"seasons": self.TV_SEASONS}):
+            await TmdbEnrich().run(ctx)
+        self.assertTrue(ctx.ns("tmdb")["matched"])
+        self.assertEqual((ctx.meta["tmdb"]["tmdbid"], ctx.parsed.year, ctx.parsed.season),
+                         (87007, 2019, 7))
+        trail = "\n".join(ctx.trail)
+        self.assertIn("TMDB 匹配：武动乾坤 (2019) tmdbid=87007", trail)
+        self.assertIn("年份按第 7 季 2026 年开播匹配", trail)
+
 
 class TestTmdbDegrade(unittest.TestCase):
     def test_no_key_pass_through(self):

@@ -117,7 +117,9 @@ class TmdbEnrich:
         # TMDB 综合分包含年份 +0.1 奖励，最大可能为 1.1；
         # 给用户展示时不能把这个数叫作相似度百分比。
         title_match = tmdb.title_similarity(p.title, hit)
-        year_bonus = bool(p.year and tmdb.candidate_year(hit) == p.year)
+        season_match = hit.get("_season_match") or {}
+        year_bonus = bool(p.year and (tmdb.candidate_year(hit) == p.year
+                                      or season_match.get("year") == p.year))
         # 回填规范元数据
         canonical = hit.get("title") or hit.get("name")
         year = tmdb.candidate_year(hit) or p.year
@@ -162,5 +164,7 @@ class TmdbEnrich:
             p.origin_country = countries
         ctx.log(f"TMDB 匹配：{canonical} ({year}) tmdbid={hit.get('id')} "
                 f"片名相似度 {title_match:.0%}，综合匹配分 {hit['_score']:.2f}"
-                + ("（含同年加分）" if year_bonus else ""))
+                + ("（含同年加分）" if year_bonus else "")
+                + (f"；年份按第 {season_match['season']} 季 {season_match['year']} 年开播匹配"
+                   if season_match else ""))
         return True
